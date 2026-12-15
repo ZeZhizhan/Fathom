@@ -39,12 +39,12 @@
   align-items: center;
   gap: var(--sp-4);
   padding: var(--sp-3) 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.03);
+  border-bottom: 1px solid var(--line-subtle);
 }
 .field-row:last-child { border-bottom: 0; }
 .field-row.changed,
 .field-row.dirty {
-  background: rgba(111, 134, 255, 0.05);
+  background: rgba(140, 220, 255, 0.05);
   margin: 0 calc(var(--sp-4) * -1);
   padding-left: var(--sp-4);
   padding-right: var(--sp-4);
@@ -62,8 +62,8 @@
   font-size: 9px;
   padding: 1px 5px;
   border-radius: 3px;
-  background: rgba(111, 134, 255, 0.18);
-  color: #93A9FF;
+  background: rgba(140, 220, 255, 0.18);
+  color: var(--accent);
 }
 .field-desc {
   font-size: var(--fs-xs);
@@ -90,7 +90,7 @@
 }
 .num-input:focus {
   outline: none;
-  border-color: rgba(111, 134, 255, 0.5);
+  border-color: rgba(140, 220, 255, 0.5);
 }
 .num-unit {
   font-size: var(--fs-xs);
@@ -134,7 +134,7 @@
 }
 .field-text:focus {
   outline: none;
-  border-color: rgba(111, 134, 255, 0.5);
+  border-color: rgba(140, 220, 255, 0.5);
 }
 
 .field-text.wide { width: 260px; }
@@ -154,13 +154,13 @@
   font-size: var(--fs-xs);
   cursor: pointer;
   border: 1px solid transparent;
-  transition: all var(--dur-base) var(--ease-out);
+  transition: background var(--dur-base) var(--ease-out);
 }
 .multi-chip:hover { color: var(--text-secondary); }
 .multi-chip.on {
-  background: rgba(111, 134, 255, 0.16);
-  color: #93A9FF;
-  border-color: rgba(111, 134, 255, 0.3);
+  background: rgba(140, 220, 255, 0.16);
+  color: var(--accent);
+  border-color: rgba(140, 220, 255, 0.3);
 }
 
 /* 底部操作条 */
@@ -194,19 +194,19 @@
 }
 .settings-tab {
   padding: 5px 12px;
-  border-radius: var(--r-pill);
+  border-radius: var(--r-sm);
   background: var(--bg-panel);
   border: 1px solid var(--line-subtle);
   color: var(--text-tertiary);
   font-size: var(--fs-sm);
   cursor: pointer;
-  transition: all var(--dur-base) var(--ease-out);
+  transition: background var(--dur-base) var(--ease-out);
 }
 .settings-tab:hover { color: var(--text-secondary); border-color: var(--line-medium); }
 .settings-tab.on {
-  background: rgba(111, 134, 255, 0.14);
-  border-color: rgba(111, 134, 255, 0.3);
-  color: #93A9FF;
+  background: rgba(140, 220, 255, 0.14);
+  border-color: rgba(140, 220, 255, 0.3);
+  color: var(--accent);
 }
 
 /* 环境变量提示 */

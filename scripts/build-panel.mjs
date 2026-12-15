@@ -13,7 +13,7 @@
  *   npm run build
  */
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
-import { join, dirname, basename } from 'node:path'
+import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /* scripts/ 的上一级就是项目根目录 */
@@ -47,35 +47,28 @@ html = html.replace(linkRe, (m, name) => {
   return ''
 })
 
-/* ② 内联 app.js */
+/* ② 内联应用入口，三维引擎由插件路由提供 */
 const JS_MARK = '<script type="module" src="/dsh-mind-api/panel/src/app.js"></script>'
 if (!html.includes(JS_MARK)) {
   console.error('✗ 模板缺少 app.js 外链')
   process.exit(1)
 }
-const appPath = join(SRC, 'app.js')
-if (!existsSync(appPath)) {
-  console.error('✗ 缺少 panel/src/app.js')
-  process.exit(1)
-}
-const app = readFileSync(appPath, 'utf8')
+const app = readFileSync(join(SRC, 'app.js'), 'utf8')
 html = html.split(JS_MARK).join('<script type="module">\n' + app + '\n</script>')
 
 /* ③ 把 CSS 塞进 </head> 前 */
 html = html.replace('</head>', '<style>\n' + cssBundle + '</style>\n</head>')
 
-/* ④ 写盘 */
-writeFileSync(join(PANEL, 'index.html'), html, 'utf8')
-
-/* ⑤ 自检 */
+/* ④ 通过自检后再更新产物 */
+const bytes = Buffer.byteLength(html)
 const checks = {
   '样式已内联': html.includes('--bg-void') && html.includes('.sky-stage'),
-  '前端逻辑已内联': html.includes('function boot'),
+  '前端逻辑已内联': html.includes('function boot') && html.includes('createUniverse('),
   '星图外链保留': html.includes('/dsh-mind-api/universe.js'),
-  '面板大小合理(<400KB)': html.length < 400 * 1024,
+  '面板大小合理(<400KB)': bytes < 400 * 1024,
 }
 
-console.log('✓ 构建完成: panel/index.html (' + (html.length / 1024).toFixed(1) +
+console.log('✓ 构建完成: panel/index.html (' + (bytes / 1024).toFixed(1) +
   ' KB, 内联 ' + cssCount + ' 个 CSS)')
 let bad = 0
 for (const k of Object.keys(checks)) {
@@ -83,3 +76,4 @@ for (const k of Object.keys(checks)) {
   if (!checks[k]) bad++
 }
 if (bad) process.exit(1)
+writeFileSync(join(PANEL, 'index.html'), html, 'utf8')

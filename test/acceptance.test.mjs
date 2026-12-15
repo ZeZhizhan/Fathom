@@ -105,9 +105,11 @@ test('验收9 到点进入睡眠锁定（手动模式，状态机）', () => {
   assert.equal(sm.get().state, 'sleeping')
 })
 
-test('验收10 睡眠锁在消息链路生效（桥接插桩代码就位）+ SnowLuma 无自主应答', () => {
+test('验收10 睡眠锁在消息链路生效（桥接插桩代码就位）+ SnowLuma 无自主应答', t => {
   // 代码就位检查：bridge.js 必须在 sendWakePromptV2 与 scheduleProactiveCheckV2 有闸门
-  const bridgePath = process.env.QQ_BRIDGE_SRC || path.join(os.homedir(), 'Documents', 'qq-bridge', 'src', 'bridge.js')
+  const adjacent = path.resolve(import.meta.dirname, '../../qq-bridge/src/bridge.js')
+  const bridgePath = process.env.QQ_BRIDGE_SRC || (fs.existsSync(adjacent) ? adjacent : path.join(os.homedir(), 'Documents', 'qq-bridge', 'src', 'bridge.js'))
+  if (!process.env.QQ_BRIDGE_SRC && !fs.existsSync(bridgePath)) return t.skip('可选的 qq-bridge 未安装')
   const bridge = fs.readFileSync(bridgePath, 'utf8')
   assert.ok(bridge.includes('mindSleepLockActive()'), 'sendWakePromptV2 投递入口必须有锁')
   assert.ok(bridge.includes('dsh-mind 睡眠锁：睡眠期间不做主动检查'), 'proactive 必须有锁')

@@ -163,10 +163,10 @@ let U = null                       // 星图引擎实例
 let RAW = { nodes: [], edges: [] } // 原始图数据
 let ALL_MEM = []                   // 面板层用的记忆列表
 let currentView = 'sky'
-let memShown = 200
+let memRequest = 0, queryRequest = 0
 let modalId = null
 let selectedCluster = null
-const kindFilters = new Set()      // 空集合 = 全部
+
 
 /* ───────────── Toast ───────────── */
 
@@ -174,6 +174,7 @@ let toastTimer = null
 function toast(msg, kind) {
   const t = $('toast')
   if (!t) return
+  if (kind === 'error') kind = 'err'
   t.textContent = msg
   t.className = 'toast show' + (kind ? ' ' + kind : '')
   clearTimeout(toastTimer)
@@ -202,48 +203,107 @@ function emptyHtml(title, desc, actionHtml) {
    ═══════════════════════════════════════════════════════════════════ */
 
 const VIEWS = [
-  { id: 'sky',    label: '星图' },
-  { id: 'mood',   label: '心情' },
-  { id: 'diary',  label: '日记' },
-  { id: 'proc',   label: '经验卡' },
-  { id: 'taste',  label: '品味' },
-  { id: 'mem',    label: '记忆' },
-  { id: 'voice',  label: '语音' },
-  { id: 'sleep',  label: '睡眠' },
-  { id: 'role',   label: '角色卡' },
-  { id: 'token',  label: '消费' },
-  { id: 'settings', label: '设置' },
-  { id: 'sys',    label: '系统' },
-]
+  ['sky', '记忆星图', 'space', 'M20 7a9 9 0 1 1-4-3 M10 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0 M17 5a2 2 0 1 0 4 0a2 2 0 1 0-4 0'],
+  ['mem', '记忆库', 'space', 'M3 6l9-4 9 4-9 4z M3 11l9 4 9-4 M3 16l9 4 9-4'],
+  ['diary', '日记', 'space', 'M5 5a2 2 0 0 1 2-2h12v18H7a2 2 0 0 1-2-2z M5 19a2 2 0 0 1 2-2h12 M9 7h6 M9 11h4'],
+  ['proc', '经验卡', 'space', 'M3 8h14v12H3z M7 4h14v12 M7 12h6 M7 16h3'],
+  ['mood', '情绪状态', 'person', 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0 M8 14q4 5 8 0 M9 9v1 M15 9v1'],
+  ['sleep', '睡眠管理', 'person', 'M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11Z M17 3v6 M14 6h6'],
+  ['taste', '品味偏好', 'person', 'M12 20C9 17 3 14 3 8a5 5 0 0 1 9-3 5 5 0 0 1 9 3c0 6-6 9-9 12Z'],
+  ['role', '角色卡', 'person', 'M3 4h18v16H3z M6 16q3-6 6 0 M7 9a2 2 0 1 0 4 0a2 2 0 1 0-4 0 M15 9h3 M15 13h3'],
+  ['voice', '语音', 'system', 'M3 10v4 M7 6v12 M12 3v18 M17 7v10 M21 10v4'],
+  ['token', '用量与费用', 'system', 'M4 19v-6 M10 19V5 M16 19V9 M22 19V3'],
+  ['settings', '插件设置', 'system', 'M3 7h3m5 0h10 M3 17h10m5 0h3 M6 7a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0 M13 17a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0'],
+  ['sys', '系统状态', 'system', 'M3 4h18v13H3z M8 21h8 M12 17v4 M6 11h3l2-4 3 7 2-3h2'],
+].map(([id,label,group,path]) => ({ id,label,group,path }))
+const NAV_GROUPS = [{key:'space',label:'记忆空间'}, {key:'person',label:'角色与状态'}, {key:'system',label:'服务与管理'}]
+const shortcuts = ['sky','mem','mood','sleep']
+const icons = {
+  ...Object.fromEntries(VIEWS.map(v => [v.id, v.path])),
+  close:'M5 5l14 14M19 5L5 19', arrow:'M4 12h16M14 6l6 6-6 6',
+  expand:'M4 9V4h5M15 4h5v5M4 15v5h5M15 20h5v-5', shrink:'M9 4v5H4M15 4v5h5M4 15h5v5M20 15h-5v5',
+  search:'M3 10a7 7 0 1 0 14 0a7 7 0 1 0-14 0M15 15l6 6',
+  minus:'M5 12h14',plus:'M5 12h14M12 5v14',center:'M5 12a7 7 0 1 0 14 0a7 7 0 1 0-14 0M12 2v5M12 17v5M2 12h5M17 12h5',
+  tag:'M3 4v8l9 9 9-9-9-9H4z M7 8a1 1 0 1 0 2 0a1 1 0 1 0-2 0',
+  orbit:'M4 13a8 8 0 0 1 14-6l2 3m0-5v5h-5M20 13a8 8 0 0 1-14 5l-2-3m0 5v-5h5',
+  drag:'M5 9a7 7 0 1 1 14 0v6a7 7 0 1 1-14 0z M12 6v4',
+  update:'M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5', external:'M14 4h6v6M20 4 10 14M9 5H4v15h15v-5',
+  shield:'M12 3 4 6v6q1 6 8 9 7-3 8-9V6zM8 12l3 3 5-6',
+  menu:'M3 6h18M3 12h18M3 18h18', rail:'M3 4h18v16H3z M9 4v16 M16 9l-3 3 3 3',
+  pulse:'M2 12h5l3-8 4 16 3-8h5', up:'M6 15l6-6 6 6',
+  refresh:'M20 10A8 8 0 1 0 19 16 M20 4v6h-6',
+  spark:'M11 3q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9Z M19 2v5 M16.5 4.5h5',
+}
+function icon(key) {
+  return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${icons[key]}"/></svg>`
+}
+function toggleMenu(open) {
+  document.body.classList.toggle('menu-open', open)
+  $('menuToggle').setAttribute('aria-expanded', String(open))
+  $('rail').inert = !open
+  document.querySelector('.workspace').inert = open
+  if (open) $('rail').querySelector('.active')?.focus()
+}
 
 function buildNav() {
   const nav = $('nav')
   if (!nav) return
-  nav.innerHTML = VIEWS.map((v) =>
-    '<button class="nav-btn' + (v.id === currentView ? ' active' : '') +
-    '" data-view="' + v.id + '">' + v.label + '</button>'
-  ).join('')
-  nav.querySelectorAll('.nav-btn').forEach((btn) => {
-    btn.addEventListener('click', () => switchView(btn.dataset.view))
+  document.querySelectorAll('[data-icon]').forEach(el => { el.innerHTML = icon(el.dataset.icon) })
+  let html = ''
+  for (const g of NAV_GROUPS) {
+    const items = VIEWS.filter((v) => v.group === g.key)
+    if (!items.length) continue
+    html += '<div class="nav-group">' + g.label + '</div>'
+    for (const v of items) {
+      html += '<button class="nav-btn' + (v.id === currentView ? ' active' : '') +
+        '" aria-current="' + (v.id === currentView ? 'page' : 'false') + '" data-view="' + v.id + '" title="' + v.label + '">' +
+        icon(v.id) +
+        '<span class="nav-label">' + v.label + '</span></button>'
+    }
+  }
+  nav.innerHTML = html
+  $('shortcuts').innerHTML = shortcuts.map(id => {
+    const view = VIEWS.find(v => v.id === id)
+    return `<button data-page="${id}">${icon(id)}${view.label}</button>`
+  }).join('')
+  document.querySelectorAll('[data-view],[data-page]').forEach(btn => {
+    btn.onclick = () => switchView(btn.dataset.page || btn.dataset.view)
   })
+}
+function initRail() {
+  $('menuToggle').onclick = () => toggleMenu(true)
+  $('railToggle').onclick = $('railShade').onclick = () => { toggleMenu(false); $('menuToggle').focus() }
+}
+function syncTopTitle(id) {
+  document.body.classList.toggle('stargazing',id === 'sky')
+  document.querySelectorAll('#shortcuts button').forEach(b => b.setAttribute('aria-current', b.dataset.page === id ? 'page' : 'false'))
+  const more = !shortcuts.includes(id)
+  document.querySelector('.release-link').classList.toggle('active',id==='update')
+  $('menuToggle').classList.toggle('current', more)
+  $('menuTitle').textContent = id === 'update' ? '版本升级' : more ? VIEWS.find(v => v.id === id).label : '全部功能'
 }
 
 function switchView(id) {
-  if (id === currentView) return
+  toggleMenu(false)
+  if (id === currentView || (id !== 'update' && !VIEWS.some(v => v.id === id))) return
   const prev = currentView
 
   document.querySelectorAll('.nav-btn').forEach((b) => {
     b.classList.toggle('active', b.dataset.view === id)
+    b.setAttribute('aria-current', b.dataset.view === id ? 'page' : 'false')
   })
   document.querySelectorAll('.view').forEach((v) => {
     v.classList.toggle('active', v.id === 'view-' + id)
   })
 
   currentView = id
+  if (location.hash !== '#' + id) history.replaceState(null, '', '#' + id)
+  if (prev === 'sleep') clearInterval(sleepTimerId)
+  try { syncTopTitle(id) } catch (e) {}
 
-  if (prev === 'sky' && U) U.setVisible(false)
+  if (prev === 'sky') { U?.setVisible(false); setExplore(false); setImmersive(false); handleHover(null) }
   if (id === 'sky') {
-    if (U) { U.setVisible(true); U.resize() }
+    U?.setVisible(true)
     hideDrawer()
   } else {
     try { loadView(id) } catch (e) { console.warn(e) }
@@ -256,12 +316,13 @@ function loadView(id) {
   else if (id === 'proc') loadProc()
   else if (id === 'taste') loadTaste()
   else if (id === 'mem') loadMemView()
-  else if (id === 'voice') loadVoiceView()
+  else if (id === 'voice' && !VOICE_DIRTY.size) loadVoiceView()
   else if (id === 'sleep') { loadSleepView(); loadSleepSteps() }
   else if (id === 'role') loadRoleView()
   else if (id === 'token') loadTokenView()
-  else if (id === 'settings') loadSettings()
+  else if (id === 'settings' && !SET_DIRTY.size) loadSettings()
   else if (id === 'sys') loadSysView()
+  else if (id === 'update') loadUpdate()
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -308,7 +369,12 @@ async function loadStats() {
     if (r.role) applyRoleName(r.role)
     else resolveRoleFallback()
     $('statMem').textContent = r.stats ? r.stats.total : '—'
-    $('statFat').textContent = r.fatigue != null ? r.fatigue : '—'
+    $('statFat').textContent = r.fatigue != null ? Math.round(r.fatigue * 10) / 10 : '—'
+    $('stateDot').classList.add('connected')
+    const v = r.embed || {}
+    const coverage = v.activeMemories ? Math.round((v.coverage || 0) * 100) : 0
+    $('indexHealth').innerHTML = `<div class="index-line"><strong>${v.enabled ? (v.keyPresent ? '混合检索' : '未配置密钥') : '关键词检索'}</strong><span>${v.enabled ? esc(v.model) : '向量未启用'}</span></div>
+      <div class="index-bar"><i style="width:${coverage}%"></i></div><div class="index-line">向量覆盖 ${coverage}%<span>${v.pending ?? '—'} 条待补</span></div>`
     const st = r.sleep ? r.sleep.state : null
     const lv = $('statSleep')
     lv.textContent = SLEEP_LABEL[st] || st || '—'
@@ -316,7 +382,9 @@ async function loadStats() {
       : (st === 'preparing' ? 'var(--warn)' : 'var(--text-primary)')
     return r
   } catch (e) {
-    $('statMem').textContent = '—'
+    $('stateDot').classList.remove('connected')
+    $('statSleep').textContent = '未连接'
+    $('statMem').textContent = $('statFat').textContent = '—'
     return null
   }
 }
@@ -367,7 +435,6 @@ function clusterOf(n) {
 
 /** 把后端数据转成引擎需要的形状 */
 function toEngineData() {
-  const memNodes = (RAW.nodes || []).filter((n) => n.group !== 'entity')
   const nodes = (RAW.nodes || []).map((n) => {
     const isEntity = n.group === 'entity'
     const region = isEntity ? 'entity' : clusterOf(n)
@@ -399,65 +466,89 @@ function toEngineData() {
    星图：初始化与数据
    ═══════════════════════════════════════════════════════════════════ */
 
-async function initSky() {
-  const stage = $('skyStage')
-  if (!stage) return
-
-  const hasGL = (() => {
-    try {
-      const c = document.createElement('canvas')
-      return !!(c.getContext('webgl2') || c.getContext('webgl'))
-    } catch (e) { return false }
-  })()
-
-  if (!hasGL) {
-    $('skyLoading').innerHTML =
-      '<div class="txt" style="color:var(--warn)">当前环境不支持 WebGL，无法显示 3D 星图</div>' +
-      '<div style="font-size:11px;color:var(--text-tertiary);margin-top:8px">记忆数据完好，可在「记忆」页查看</div>'
-    return
-  }
-
-  try {
-    const mod = await import('/dsh-mind-api/universe.js')
-    U = mod.createUniverse(stage, {
-      theme: CLUSTER_THEME,
-      onPick: (n) => { openDrawer(n) },
-      onPickCluster: (cl) => { openClusterDrawer(cl) },
-      onHover: (n, x, y) => { handleHover(n, x, y) },
-      onPickEmpty: () => { hideDrawer(); selectedCluster = null },
-      onReady: (info) => {
-        $('skyLoading').classList.add('done')
-        $('statClu').textContent = info.clusters
-        renderClusterFilter()
-        renderLegend()
-      },
-    })
-    window.__U = U; window.__RAW = () => RAW; window.__ALL = () => ALL_MEM
-    // 拉星图参数并应用（设置页改完刷新即可见）
-    try {
-      const gs = await api('/dsh-mind-api/graph-settings')
-      if (gs && gs.ok && gs.values && U.applySettings) U.applySettings(gs.values)
-    } catch (e) { /* 没接口就跳过 */ }
-    await loadGraph()
-  } catch (e) {
-    console.error('星图初始化失败', e)
-    $('skyLoading').innerHTML =
-      '<div class="txt" style="color:var(--danger)">星图加载失败</div>' +
-      '<div style="font-size:11px;color:var(--text-tertiary);margin-top:8px">' + esc(e.message || String(e)) + '</div>'
-  }
+let skyRequest = 0
+const skyEvents = {
+  theme: CLUSTER_THEME,
+  onPick(n) {
+    const raw = n.raw || n
+    if (raw.group === 'entity') {
+      const linked = new Set(RAW.edges.filter(e => e.dst === raw.id || e.src === raw.id).map(e => e.dst === raw.id ? e.src : e.dst))
+      const items = ALL_MEM.filter(row => linked.has(row.id))
+      openClusterDrawer({key:'entity', label:raw.label, count:items.length, members:items})
+    } else openDrawer(n)
+  },
+  onHover: handleHover, onFrame: updateLabels, onLost: showUnavailable,
+  onPickEmpty() { hideDrawer(); setExplore(false) },
+  onReady() {
+    if (ALL_MEM.length) $('skyLoading').classList.add('done')
+    renderClusterFilter()
+  },
 }
-
-async function loadGraph() {
+function renderGraph() {
+  if (!U) { $('atlasCount').textContent = `${ALL_MEM.length} 条记忆`; return }
+  clearLabels()
+  const d = toEngineData()
+  hideDrawer()
+  U.setData(d.nodes, d.edges)
+  $('atlasCount').textContent = `${ALL_MEM.length} 条记忆　·　${U.getClusters().length} 个主题　·　${d.edges.length} 条关联`
+  $('skyLoading').classList.toggle('done', !!ALL_MEM.length)
+  if (!ALL_MEM.length) $('skyLoading').innerHTML = emptyHtml('还没有记忆', '写入第一条记忆后，星图会在这里显示。')
+  $('tgLabels').dispatchEvent(new Event('change'))
+  if (currentView !== 'sky') U.setVisible(false)
+}
+function setExplore(open) {
+  if (open) hideDrawer()
+  $('skyPanelHead').setAttribute('aria-expanded', String(open))
+  $('skyPanel').classList.toggle('expanded',open)
+  $('skyPanel').inert = !open
+  if (open) $('panelClose').focus()
+  updateLabels()
+}
+function setImmersive(on) {
+  if (on) { setExplore(false); hideDrawer() }
+  document.body.classList.toggle('immersive', on)
+  $('dkFocus').setAttribute('aria-pressed',String(on))
+  $('dkFocus').title = on ? '退出沉浸模式' : '沉浸模式'
+  $('dkFocus').setAttribute('aria-label',$('dkFocus').title)
+  $('dkFocus').innerHTML = icon(on ? 'shrink' : 'expand')
+}
+function showUnavailable() {
+  const box = $('skyLoading')
+  box.classList.remove('done')
+  box.innerHTML = emptyHtml('无法显示三维星图', '请检查浏览器的 WebGL 与硬件加速设置，或直接使用记忆库。',
+    '<button class="btn btn-ghost" id="retry3D">重新加载</button> <button class="btn btn-primary" id="useLibrary">打开记忆库</button>')
+  $('useLibrary').onclick = () => switchView('mem')
+  $('retry3D').onclick = () => location.reload()
+}
+async function initSky() {
+  $('openLibrary').onclick = $('allMemories').onclick = () => switchView('mem')
+  $('dkFocus').onclick = () => setImmersive(!document.body.classList.contains('immersive'))
   try {
-    RAW = await api('/dsh-mind-api/graph?limit=400')
-    ALL_MEM = (RAW.nodes || []).filter((n) => n.group !== 'entity')
-    if (U) {
-      const d = toEngineData()
-      U.setData(d.nodes, d.edges)
+    const gs = await api('/dsh-mind-api/graph-settings')
+    for (const [id,key] of [['tgRotate','autoRotate'],['tgLabels','labels'],['tgHalo','halo']]) {
+      if (typeof gs?.values?.[key] === 'boolean') $(id).checked = gs.values[key]
     }
-    renderRecent()
+  } catch {}
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) $('tgRotate').checked = false
+  try {
+    const { createUniverse } = await import('/dsh-mind-api/universe.js')
+    U = createUniverse($('skyStage'),skyEvents)
+  } catch (err) { console.warn('三维星图不可用',err); showUnavailable() }
+  await loadGraph()
+}
+async function loadGraph() {
+  const request = ++skyRequest
+  try {
+    const graph = await api('/dsh-mind-api/graph?limit=400')
+    if (request !== skyRequest) return
+    RAW = graph
+    ALL_MEM = (RAW.nodes || []).filter(n => n.group !== 'entity').sort((a,b) => b.importance - a.importance)
+    renderGraph(); renderRecent()
   } catch (e) {
-    toast(e.message, 'err')
+    if (request !== skyRequest) return
+    $('skyLoading').classList.remove('done')
+    $('skyLoading').innerHTML = errorHtml(e.message, '重试')
+    $('skyLoading').querySelector('button').onclick = loadGraph
   }
 }
 
@@ -466,191 +557,61 @@ async function loadGraph() {
    ═══════════════════════════════════════════════════════════════════ */
 
 const labelPool = new Map()   // key -> DOM element
-let labelRaf = null
-let lastCamR = 0
-
-function ensureLabel(key, cls) {
-  let e = labelPool.get(key)
-  if (e) return e
-  e = el('div', 'sky-label ' + cls)
-  $('skyLabels').appendChild(e)
-  labelPool.set(key, e)
-  return e
-}
-
 function clearLabels() {
-  labelPool.forEach((e) => e.remove())
+  $('skyLabels').replaceChildren()
   labelPool.clear()
 }
-
-/** 标签避让：已占用的矩形列表 */
-function rectsOverlap(a, b, pad) {
-  const p = pad || 3
-  return !(a.x2 + p < b.x1 || b.x2 + p < a.x1 || a.y2 + p < b.y1 || b.y2 + p < a.y1)
-}
-
-/**
- * 标签可用区域的右边界：扣掉右侧悬浮面板（以及展开的抽屉）占掉的宽度。
- * 不扣的话标签会钻到面板底下只露半截字。
- */
-function labelRightEdge(W) {
-  const stage = $('skyStage')
-  if (!stage) return W - 8
-  const sr = stage.getBoundingClientRect()
-  let edge = W - 8
-  const d = $('skyDrawer')
-  if (d && d.classList.contains('open')) {
-    const r = d.getBoundingClientRect()
-    if (r.width) edge = Math.min(edge, r.left - sr.left - 10)
-  }
-  const p = $('skyPanel')
-  if (p && p.offsetWidth) {
-    const r = p.getBoundingClientRect()
-    edge = Math.min(edge, r.left - sr.left - 10)
-  }
-  return Math.max(200, edge)
-}
-
+// 每次相机更新后投影，用同一个渲染循环完成标签定位。先给大主题分配空间。
 function updateLabels() {
-  if (!U) return
-  const showLabels = $('tgLabels').checked
-  if (!showLabels) {
-    labelPool.forEach((e) => e.classList.remove('visible'))
-    return
-  }
-
-  const W = $('skyStage').clientWidth
-  const H = $('skyStage').clientHeight
-  const RIGHT = labelRightEdge(W)
-  const camR = U._debug().radius
-  const zoomedIn = camR < 520                 // 拉近才显示记忆标签
-
-  const placed = []
-
-  // ── ① 星团标签（始终显示，优先占位）──
-  const clusters = U.getClusters()
-  const clusterVisible = clusters.filter((c) => c.key !== 'core' && c.count > 0)
-
-  // 按团大小排序：大团优先占位（它们的标签更重要）
-  clusterVisible.sort((a, b) => b.count - a.count)
-
-  clusterVisible.forEach((c) => {
-    const p = U.projectCluster(c.key)
-    const key = 'c:' + c.key
-    const e = ensureLabel(key, 'cluster')
-    if (!p || p.x < -60 || p.x > W + 60 || p.y < -30 || p.y > H + 30) {
-      e.classList.remove('visible'); return
-    }
-
-    const txt = c.label + (c.count ? ' ' + c.count : '')
-    const w = Math.min(160, 14 + txt.length * 13)
-    const hh = 12
-    const baseY = Math.max(14, p.y - Math.max(18, p.pxRadius * 0.55))
-
-    // 候选位置：上 → 下 → 左上 → 右上
-    const candidates = [
-      { x: p.x, y: baseY },
-      { x: p.x, y: p.y + Math.max(20, p.pxRadius * 0.55) + 10 },
-      { x: p.x - w * 0.7, y: baseY },
-      { x: p.x + w * 0.7, y: baseY },
-      { x: p.x, y: baseY - 22 },
-    ]
-
-    let chosen = null
-    for (const cand of candidates) {
-      const box = { x1: cand.x - w / 2, x2: cand.x + w / 2, y1: cand.y - hh, y2: cand.y + hh }
-      if (box.x1 < 4 || box.x2 > RIGHT || box.y1 < 4 || box.y2 > H - 4) continue
-      if (placed.some((r) => rectsOverlap(box, r, 6))) continue
-      chosen = cand
-      break
-    }
-
-    if (!chosen) { e.classList.remove('visible'); return }
-
-    e.style.transform = 'translate(-50%, -50%) translate(' +
-      chosen.x.toFixed(1) + 'px,' + chosen.y.toFixed(1) + 'px)'
-    e.style.color = c.color
-    e.textContent = txt
-    e.classList.add('visible')
-
-    placed.push({
-      x1: chosen.x - w / 2, x2: chosen.x + w / 2,
-      y1: chosen.y - hh, y2: chosen.y + hh,
+  if (!U || currentView !== 'sky') return
+  const stage = $('skyStage'), width = stage.clientWidth, height = stage.clientHeight
+  const small = width < 650
+  const right = width - (width > 650 && (stage.classList.contains('has-drawer') || $('skyPanel').classList.contains('expanded')) ? 365 : 10)
+  const used = new Set(), occupied = []
+  const quiet = document.body.classList.contains('immersive')
+  $('skyLabels').hidden = !$('tgLabels').checked || (small && stage.classList.contains('has-drawer'))
+  if ($('skyLabels').hidden) return
+  function place(key, p, text, color, memory) {
+    if (!p || p.x < 0 || p.x > right || p.y < 0 || p.y > height) return
+    const half = memory ? 80 : 38
+    const y = [p.y - (small ? 25 : 38), p.y + (small ? 25 : 38)].find(y => {
+      if (y < (quiet ? 20 : small ? 155 : 91) || y > height-92 || p.x-half<4 || p.x+half>right) return false
+      if (!quiet && !small && ((p.x<300 && y<225) || (p.x>width-435 && y<176))) return false
+      return !occupied.some(item=>Math.abs(item.x-p.x)<item.half+half && Math.abs(item.y-y)<34)
     })
-  })
-
-  // ── ② 记忆标签（仅放大后，按重要度取前 N 且避让）──
-  // 缩放越近，允许显示越多；同时用"最小屏幕间隔"避免糊成一团
-  const memLimit = !zoomedIn ? 0 : (camR < 380 ? 18 : (camR < 620 ? 12 : 6))
-  const minGap = 26          // 两个标签中心的最小水平/垂直间距（px）
-  if (memLimit > 0) {
-    const memNodes = (RAW.nodes || [])
-      .filter((n) => n.group !== 'entity' && n.noise !== 1)
-      .slice()
-      .sort((a, b) => (b.importance || 0) - (a.importance || 0))
-
-    let shown = 0
-    for (const n of memNodes) {
-      if (shown >= memLimit) break
-      // 主题筛选生效时不显示被过滤的
-      if (kindFilters.size && !kindFilters.has(clusterOf(n))) continue
-      const p = U.project(n.id)
-      if (!p) continue
-
-      const key = 'm:' + n.id
-      const e = ensureLabel(key, 'memory')
-      // 估算尺寸做避让（宽度按盒子算，别按中心点算——否则贴边的标签会被裁掉半句）
-      const txt = String(n.label || '').replace(/\s+/g, ' ').slice(0, 22)
-      const w = Math.min(170, 10 + txt.length * 11)
-      const box = { x1: p.x - w / 2, x2: p.x + w / 2, y1: p.y + 6, y2: p.y + 22 }
-      if (box.x1 < 6 || box.x2 > RIGHT || box.y1 < 6 || box.y2 > H - 6) {
-        e.classList.remove('visible')
-        continue
+    if (y === undefined) return
+    let label = labelPool.get(key)
+    if (!label) {
+      label = el('button', 'sky-label ' + (memory?'memory':'cluster'))
+      label.style.setProperty('--star',color)
+      label.textContent = text
+      label.onclick = () => {
+        if (memory) {
+          const n = ALL_MEM.find(row=>row.id===key)
+          if (n) { U.focusOn(n); openDrawer(n) }
+        } else {
+          const cl = U.getClusters().find(c=>c.key===key)
+          if (cl) { U.focusCluster(key); openClusterDrawer(cl); renderClusterFilter() }
+        }
       }
-      // ① 矩形避让
-      if (placed.some((r) => rectsOverlap(box, r, 4))) {
-        e.classList.remove('visible')
-        continue
-      }
-      // ② 最小间隔：与已放置标签的中心距离太近也跳过（防密集区叠字）
-      const tooClose = placed.some((r) => {
-        const cx = (r.x1 + r.x2) / 2, cy = (r.y1 + r.y2) / 2
-        const mcx = (box.x1 + box.x2) / 2, mcy = (box.y1 + box.y2) / 2
-        return Math.abs(cx - mcx) < minGap && Math.abs(cy - mcy) < minGap
-      })
-      if (tooClose) {
-        e.classList.remove('visible')
-        continue
-      }
-      e.style.transform = 'translate(-50%, 0) translate(' + p.x.toFixed(1) + 'px,' + (p.y + 8).toFixed(1) + 'px)'
-      e.style.color = kindColor(n.kind)
-      e.textContent = txt
-      e.classList.add('visible')
-      placed.push(box)
-      shown++
+      labelPool.set(key,label); $('skyLabels').appendChild(label)
+    }
+    label.hidden=false
+    label.style.transform=`translate3d(${p.x.toFixed(1)}px,${y.toFixed(1)}px,0) translate(-50%,-50%)`
+    occupied.push({x:p.x,y,half});used.add(key)
+  }
+  for (const cl of U.getClusters().sort((a,b)=>b.count-a.count)) {
+    if (used.size >= (small ? 6 : 11)) break
+    place(cl.key,U.projectCluster(cl.key),`${cl.label}  ${cl.count}`,cl.color,false)
+  }
+  if (U.getZoom()>1.55 && !stage.classList.contains('has-drawer')) {
+    for (const n of ALL_MEM) {
+      if (used.size >= (small?9:17)) break
+      if (!n.noise) place(n.id,U.project(n.id),String(n.label||'').slice(0,14),kindColor(n.kind),true)
     }
   }
-
-  // 隐藏未用到的记忆标签
-  labelPool.forEach((e, key) => {
-    if (key.startsWith('m:') && !placed.some((r) => r._key === key)) {
-      // 由上面的逻辑决定；这里只兜底隐藏超出视口的
-    }
-  })
+  labelPool.forEach((label,key)=>{if(!used.has(key)) label.hidden=true})
 }
-
-function startLabelLoop() {
-  const tick = () => {
-    labelRaf = requestAnimationFrame(tick)
-    if (currentView !== 'sky' || !U) return
-    updateLabels()
-  }
-  labelRaf = requestAnimationFrame(tick)
-}
-
-/* ═══════════════════════════════════════════════════════════════════
-   星图：悬停
-   ═══════════════════════════════════════════════════════════════════ */
 
 function handleHover(n, x, y) {
   const tip = $('skyTooltip')
@@ -690,9 +651,14 @@ function openDrawer(n) {
   if (!drawer) return
 
   const raw = n.raw || n
+  drawer.inert = false
   drawer.classList.add('open')
+  setExplore(false)
   const stage = $('skyStage')
-  if (stage) stage.classList.add('has-drawer')
+  stage.classList.add('has-drawer')
+  U?.resize()
+  handleHover(null)
+  drawer.dataset.memoryId = raw.id
   title.textContent = raw.label || '记忆'
   footer.style.display = 'flex'
   footer.innerHTML =
@@ -740,7 +706,7 @@ function openDrawer(n) {
   body.querySelectorAll('.relation-item[data-goto]').forEach((e) => {
     e.onclick = () => {
       const t = (RAW.nodes || []).find((x) => x.id === e.dataset.goto)
-      if (t && U) { U.focusOn(t); openDrawer(t) }
+      if (t && U) { U.focusOn(t); skyEvents.onPick(t) }
     }
   })
 
@@ -749,7 +715,7 @@ function openDrawer(n) {
     .then((r) => {
       if (r && r.memory && r.memory.text) {
         const t = $('drawerText')
-        if (t) t.textContent = r.memory.text
+        if (t && drawer.dataset.memoryId === raw.id) t.textContent = r.memory.text
       }
     })
     .catch(() => {})
@@ -763,13 +729,17 @@ function openClusterDrawer(cl) {
   if (!drawer) return
 
   selectedCluster = cl.key
+  drawer.inert = false
   drawer.classList.add('open')
+  setExplore(false)
   const stage2 = $('skyStage')
-  if (stage2) stage2.classList.add('has-drawer')
+  stage2.classList.add('has-drawer')
+  U?.resize()
+  handleHover(null)
   title.textContent = cl.label + ' · ' + cl.count + ' 条'
   footer.style.display = 'none'
 
-  const inCluster = ALL_MEM.filter((n) => clusterOf(n) === cl.key)
+  const inCluster = cl.members || ALL_MEM.filter((n) => clusterOf(n) === cl.key)
     .sort((a, b) => (b.ts || 0) - (a.ts || 0))
 
   // 情绪分布
@@ -818,9 +788,12 @@ function openClusterDrawer(cl) {
 
 function hideDrawer() {
   const d = $('skyDrawer')
-  if (d) d.classList.remove('open')
+  if (d) { d.classList.remove('open'); d.inert = true }
   const stage = $('skyStage')
-  if (stage) stage.classList.remove('has-drawer')
+  if (stage?.classList.contains('has-drawer')) { stage.classList.remove('has-drawer'); U?.resize() }
+  selectedCluster = null
+  U?.clearSelection()
+  renderClusterFilter()
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -830,22 +803,19 @@ function hideDrawer() {
 function renderClusterFilter() {
   const box = $('skyClusterFilter')
   if (!box || !U) return
-  const clusters = U.getClusters().filter((c) => c.count > 0 && c.key !== 'core')
+  const clusters = U.getClusters().filter(c => c.count > 0 && c.key !== 'entity')
     .sort((a, b) => b.count - a.count)
 
-  box.innerHTML = clusters.map((c) =>
-    '<button class="chip" data-clu="' + esc(c.key) + '" style="cursor:pointer;border:1px solid ' +
-    (selectedCluster === c.key ? c.color : 'transparent') + ';color:' +
-    (selectedCluster === c.key ? c.color : 'var(--text-secondary)') + '">' +
-    '<span class="chip-dot" style="background:' + c.color + '"></span>' +
-    esc(c.label) + ' ' + c.count + '</button>'
-  ).join('')
+  $('statClu').textContent = clusters.length
+  box.innerHTML = clusters.map(c =>
+    `<button class="theme-key" data-clu="${esc(c.key)}" aria-pressed="${selectedCluster === c.key}"><i style="background:${c.color}"></i>${esc(c.label)}<b>${c.count}</b></button>`
+  ).join('') || '<span class="caption">暂无主题</span>'
 
   box.querySelectorAll('[data-clu]').forEach((b) => {
     b.onclick = () => {
       const key = b.dataset.clu
       if (selectedCluster === key) {
-        selectedCluster = null
+        selectedCluster = null; hideDrawer(); U.fitAll()
       } else {
         selectedCluster = key
         if (U) U.focusCluster(key)
@@ -857,23 +827,12 @@ function renderClusterFilter() {
   })
 }
 
-function renderLegend() {
-  const box = $('dockLegend')
-  if (!box || !U) return
-  const clusters = U.getClusters().filter((c) => c.count > 0)
-    .sort((a, b) => b.count - a.count).slice(0, 5)
-  box.innerHTML = clusters.map((c) =>
-    '<span class="legend-item"><span class="dot" style="background:' + c.color + '"></span>' +
-    esc(c.label) + '</span>'
-  ).join('')
-}
-
 async function renderRecent() {
   const box = $('skyRecent')
   if (!box) return
   try {
     const r = await api('/dsh-mind-api/recent')
-    const items = ((r && r.items) || []).filter((m) => m && m.text).slice(0, 8)
+    const items = ((r && r.items) || []).filter((m) => m && m.text).slice(0, 5)
     if (!items.length) {
       box.innerHTML = '<div style="font-size:10.5px;color:var(--text-tertiary);padding:4px">还没有新记忆</div>'
       return
@@ -881,16 +840,16 @@ async function renderRecent() {
     box.innerHTML = items.map((m) => {
       const col = kindColor(m.kind)
       const t = String(m.text || '').replace(/\s+/g, ' ').slice(0, 26)
-      return '<div class="recent-item" data-id="' + esc(m.id) + '">' +
+      return '<button class="recent-item" data-id="' + esc(m.id) + '">' +
         '<span class="dot" style="background:' + col + '"></span>' +
-        '<span class="txt">' + esc(t) + '</span></div>'
+        '<span class="txt">' + esc(t) + '</span><time>' + relTime(m.created_at) + '</time></button>'
     }).join('')
 
     box.querySelectorAll('.recent-item[data-id]').forEach((e) => {
       e.onclick = () => {
         const n = (RAW.nodes || []).find((x) => x.id === e.dataset.id)
         if (n && U) { U.focusOn(n); openDrawer(n) }
-        else toast('该记忆不在当前视图', 'err')
+        else { const m = items.find(m => m.id === e.dataset.id); if (m) openModal({ ...m, label: m.text, ts: m.created_at }) }
       }
     })
   } catch (e) {
@@ -910,14 +869,16 @@ async function renderRecent() {
  */
 async function doSkySearch(q) {
   const query = String(q || '').trim()
-  if (!query) { if (U) U.setSearchHits([]); return }
+  if (!query) { if (U) U.setSearchHits([]); hideDrawer(); return }
 
-  let ids = []
+  let ids = [], results = []
   try {
     const r = await api('/dsh-mind-api/query?q=' + encodeURIComponent(query))
-    ids = ((r && r.hits) || []).map((h) => h.id)
+    results = r?.hits || []
+    ids = results.map(h => h.id)
   } catch (e) { /* 后端不可用就走下面的本地匹配 */ }
 
+  if (currentView !== 'sky' || query !== $('skySearch').value.trim()) return
   if (!ids.length) {
     const lower = query.toLowerCase()
     ids = (RAW.nodes || [])
@@ -926,9 +887,10 @@ async function doSkySearch(q) {
   }
 
   if (U) U.setSearchHits(ids)
-  if (!ids.length) { toast('没有匹配的记忆', 'err'); return }
+  if (!ids.length) { hideDrawer(); toast('没有匹配的记忆', 'err'); return }
   const first = (RAW.nodes || []).find((n) => n.id === ids[0])
   if (first && U) { U.focusOn(first); openDrawer(first) }
+  else if (results[0]) openDrawer({ ...results[0], label: results[0].text, ts: results[0].created_at })
   toast('匹配 ' + ids.length + ' 条', 'ok')
 }
 
@@ -936,48 +898,74 @@ async function doSkySearch(q) {
    记忆编辑弹窗
    ═══════════════════════════════════════════════════════════════════ */
 
+let modalTrigger, modalRequest = 0
 function openModal(item) {
   if (!item) return
+  const request = ++modalRequest
+  modalTrigger = document.activeElement
   modalId = item.id
+  document.querySelector('.app-shell').inert = true
+  $('modalText').disabled = $('modalSave').disabled = $('modalDep').disabled = $('modalDelete').disabled = true
   $('memModal').classList.add('open')
-  $('modalTitle').textContent = String(item.label || item.id).slice(0, 48)
+  $('modalTitle').textContent = '编辑记忆'
+  $('modalClose').focus()
   $('modalMeta').innerHTML =
     '<span class="chip"><span class="chip-dot" style="background:' + kindColor(item.kind) + '"></span>' +
       kindLabel(item.kind) + '</span>' +
     (item.importance != null ? '<span class="chip">重要 ' + item.importance.toFixed(2) + '</span>' : '') +
     (item.source ? '<span class="chip">' + esc(item.source) + '</span>' : '') +
     '<span class="chip">' + relTime(item.ts) + '</span>'
-  $('modalText').value = item.label || ''
-  $('modalHint').textContent = '降权：遗忘权重减半，仍可检索。彻底删除：从数据库整行删除，不可恢复。'
-
-  // 拉全文
+  $('modalText').value = ''
+  $('modalHint').textContent = '正在读取完整正文…'
   api('/dsh-mind-api/memory/get?id=' + encodeURIComponent(item.id))
-    .then((r) => { if (r && r.memory && r.memory.text) $('modalText').value = r.memory.text })
-    .catch(() => {})
+    .then(r => {
+      if (request !== modalRequest) return
+      const record = r?.memory
+      if (!record?.text) throw new Error('未读取到完整正文')
+      const archived = record.status !== 'active'
+      $('modalText').value = record.text
+      $('modalText').disabled = $('modalDelete').disabled = false
+      $('modalText').readOnly = $('modalSave').disabled = $('modalDep').disabled = archived
+      $('modalTitle').textContent = archived ? '历史记忆' : '编辑记忆'
+      $('modalHint').textContent = archived ? '此版本已归档，仅供查看。' : '最多 400 字。保存会保留旧版本，降权会将召回权重减半。'
+      $('modalText').focus()
+    }).catch(e => { if (request === modalRequest) $('modalHint').textContent = e.message })
 }
-
 function closeModal() {
+  modalRequest++
   $('memModal').classList.remove('open')
+  document.querySelector('.app-shell').inert = false
+  modalTrigger?.focus()
   modalId = null
+}
+async function refreshAfterChange() {
+  hideDrawer(); closeModal()
+  $('memHits').replaceChildren(); queryRequest++
+  await Promise.all([loadGraph(), loadStats()])
+  if (currentView === 'mem') loadMemView()
+  if (currentView === 'taste') loadTasteMems()
 }
 
 async function saveModal() {
-  if (!modalId) return
+  if (!modalId || $('modalSave').disabled) return
   const text = $('modalText').value.trim()
+  if (text.length > 400) { toast('正文超过 400 字，请先精简', 'err'); return }
   if (!text) { toast('内容不能为空', 'err'); return }
   try {
+    $('modalSave').disabled = true
     const r = await post('/dsh-mind-api/memory/correct', { id: modalId, text, reason: '面板编辑' })
     if (r && r.ok) {
-      toast('已保存', 'ok'); closeModal(); await loadGraph(); refreshMemList()
+      toast('已保存', 'ok'); await refreshAfterChange()
     } else toast((r && r.error) || '保存失败', 'err')
   } catch (e) { toast(e.message, 'err') }
+  finally { if (modalId && !$('modalText').readOnly && !$('modalText').disabled) $('modalSave').disabled = false }
 }
 
 async function deprioritizeModal() {
   if (!modalId) return
   try {
     const r = await post('/dsh-mind-api/memory/forget', { id: modalId, tier: 1, reason: '面板降权' })
-    if (r && r.ok) { toast('已降权', 'ok'); closeModal(); await loadGraph(); refreshMemList() }
+    if (r && r.ok) { toast('已降权', 'ok'); await refreshAfterChange() }
     else toast((r && r.error) || '降权失败', 'err')
   } catch (e) { toast(e.message, 'err') }
 }
@@ -988,7 +976,7 @@ async function deleteMemory(id) {
   try {
     const r = await post('/dsh-mind-api/memory/delete', { id, reason: '用户手动删除' })
     if (r && r.ok) {
-      toast('已彻底删除', 'ok'); hideDrawer(); closeModal(); await loadGraph(); refreshMemList()
+      toast('已彻底删除', 'ok'); await refreshAfterChange()
     } else toast((r && r.error) || '删除失败', 'err')
   } catch (e) { toast(e.message, 'err') }
 }
@@ -1014,30 +1002,27 @@ async function loadMood() {
     const tone = MOOD_TONE[cur.id] || '#6F86FF'
     const ranked = (r.ranked || []).slice().sort((a, b) => (b.value || 0) - (a.value || 0))
 
+    const topPct = Math.max(0, Math.min(100, Number(ranked[0] ? ranked[0].value : cur.value) || 0))
     hero.innerHTML =
-      '<div style="display:flex;align-items:flex-start;gap:20px;flex-wrap:wrap">' +
-        '<div style="flex:1;min-width:200px">' +
-          '<div style="display:flex;align-items:center;gap:12px;margin-bottom:10px">' +
-            '<span style="width:10px;height:10px;border-radius:50%;background:' + tone +
-              ';box-shadow:0 0 16px ' + tone + '"></span>' +
-            '<span style="font-size:var(--fs-2xl);font-weight:var(--fw-bold);letter-spacing:-0.01em">' +
-              esc(cur.label || '—') + '</span>' +
+      '<div class="mood-hero">' +
+        '<div class="mood-hero-main">' +
+          '<div class="mood-hero-title">' +
+            '<i class="mood-dot" style="background:' + tone + '"></i>' +
+            '<span class="mood-hero-name">' + esc(cur.label || '—') + '</span>' +
             (r.mixed ? '<span class="chip chip-purple">混合态</span>' : '') +
           '</div>' +
-          '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
-            (cur.mixLabel ? '<span class="chip">' + esc(cur.mixLabel) + '</span>' : '') +
-            '<span class="chip">距上次切换 ' + Math.round(r.sinceSwitchMin || 0) + ' 分钟</span>' +
-            '<span class="chip">下次约 ' + Math.round(r.nextPeriodicMin || 0) + ' 分钟后</span>' +
+          '<div class="mood-hero-meta">' +
+            (cur.mixLabel ? '<span>' + esc(cur.mixLabel) + '</span>' : '') +
+            '<span>距上次切换 ' + Math.round(r.sinceSwitchMin || 0) + ' 分钟</span>' +
+            '<span>下次约 ' + Math.round(r.nextPeriodicMin || 0) + ' 分钟后</span>' +
           '</div>' +
         '</div>' +
-        '<div style="display:flex;gap:20px">' +
-          '<div class="metric"><div class="metric-value">' + ranked.length +
-            '</div><div class="metric-label">情绪维度</div></div>' +
-          '<div class="metric"><div class="metric-value">' + esc(r.generateAt || '23:59') +
-            '</div><div class="metric-label">日记生成</div></div>' +
+        '<div class="mood-hero-gauge">' +
+          '<div class="mood-gauge-head"><span>当前强度</span>' +
+            '<b class="num">' + topPct.toFixed(1) + '</b></div>' +
+          '<div class="mood-gauge-track"><i style="width:' + topPct + '%;background:' + tone + '"></i></div>' +
         '</div>' +
       '</div>'
-
     // 分组
     const tiers = r.tiers || {}
     const byId = new Map(ranked.map((x) => [x.id, x]))
@@ -1060,11 +1045,12 @@ async function loadMood() {
       if (!box) continue
       box.innerHTML = list.length ? list.map((m) => {
         const v = m.value || 0
-        const c = MOOD_TONE[m.id] || '#6F86FF'
+        // 规则：一张图一个色相。情绪统一紫系；疲惫是状态，用黄
+        const c = m.id === 'tired' ? 'var(--warn)' : 'rgba(140, 139, 255, 0.9)'
         return '<div class="mood-bar" style="display:flex;align-items:center;gap:10px;padding:4px 0">' +
           '<span style="width:56px;font-size:var(--fs-sm);color:var(--text-secondary);flex:none">' +
             esc(m.label || m.id) + '</span>' +
-          '<span style="flex:1;height:5px;background:var(--bg-input);border-radius:3px;overflow:hidden">' +
+          '<span style="flex:1;height:6px;background:var(--bg-raised);border-radius:3px;overflow:hidden">' +
             '<span style="display:block;height:100%;width:' + Math.min(100, v) +
             '%;background:' + c + ';border-radius:3px;transition:width 0.5s var(--ease-out)"></span></span>' +
           '<span class="numeric" style="width:32px;text-align:right;font-size:var(--fs-xs);color:var(--text-tertiary)">' +
@@ -1195,9 +1181,10 @@ async function syncInjectToggles() {
 async function saveInjectToggle(key, on, label) {
   try {
     const r = await post('/dsh-mind-api/settings', { values: { [key]: !!on } })
-    if (r && r.ok === false) { toast((r.error || '保存失败'), 'error'); return }
+    if (r && r.ok === false) throw new Error(r.error || '保存失败')
     toast(label + (on ? '已开启' : '已关闭'), 'ok')
   } catch (e) {
+    await syncInjectToggles()
     toast('保存失败：' + (e && e.message ? e.message : e), 'error')
   }
 }
@@ -1338,8 +1325,18 @@ let VOICE_VALUES = {}
 let VOICE_DIRTY = new Set()
 
 function loadVoiceView() {
+  // 先用现有 schema 立刻渲染，别让"拉模型"卡住整页
   refreshVoiceHealth()
   loadVoiceConfig()
+  // 拉到新列表后再刷一次下拉（换过 API 地址时这里才会变）
+  refreshVoiceModels().then(() => { if (!VOICE_DIRTY.size) loadVoiceConfig() })
+  // 余额进页面就查一次，别让人先点一下才看见
+  setTimeout(() => { try { voiceCheckBalance() } catch (e) {} }, 260)
+}
+
+/** 按当前配置的 API 地址拉一次模型列表；失败不打扰用户（下拉保留上一次或内置兜底） */
+async function refreshVoiceModels() {
+  try { await api('/dsh-mind-api/voice/models') } catch (e) { /* 拉不到就继续用旧列表 */ }
 }
 
 async function refreshVoiceHealth() {
@@ -1349,7 +1346,14 @@ async function refreshVoiceHealth() {
   box.innerHTML = loadingHtml()
 
   let r = null
-  try { r = await api('/dsh-mind-api/voice/health') } catch (e) { r = null }
+  let bal = null
+  // 健康检查和余额并行拉，余额失败不影响连接状态展示
+  const [healthRes, balRes] = await Promise.all([
+    api('/dsh-mind-api/voice/health').catch(() => null),
+    api('/dsh-mind-api/voice/balance').catch(() => null),
+  ])
+  r = healthRes
+  bal = balRes
 
   if (!r || !r.ok) {
     box.innerHTML = errorHtml(r && r.error ? r.error : '读取失败')
@@ -1360,13 +1364,38 @@ async function refreshVoiceHealth() {
   const b = r.breeze || {}
   const sl = r.snowluma || {}
   const rate = r.rate || {}
+  const vid = String(b.voiceId || '')
+  const hasVoice = b.voiceIdSet !== undefined ? !!b.voiceIdSet : !!vid
+  let host = String(b.baseUrl || '')
+  try { host = new URL(b.baseUrl).host } catch (e) { /* 地址没填全就原样显示 */ }
+
+  // 余额文案：把后端/中转站的真实情况翻成一句人话
+  const balText = (function () {
+    if (!bal) return { ok: false, text: '查询失败（后端无响应）' }
+    if (bal.ok === false) return { ok: false, text: '查询失败：' + (bal.error || '未知错误') }
+    if (bal.supported === undefined) {
+      // 旧后端：只有 {ok, balance}
+      const raw = bal.balance && (bal.balance.credits ?? bal.balance.balance ?? bal.balance.credit)
+      if (raw != null) return { ok: true, text: String(raw) + ' credits' }
+      return { ok: false, text: '后端未更新，重启 dsh web 后可见' }
+    }
+    if (bal.supported === false) {
+      let reason = String(bal.reason || '').slice(0, 80)
+      try { const j = JSON.parse(bal.reason); reason = j.error || j.detail || reason } catch (e) { /* 非 JSON 就用原文 */ }
+      return { ok: false, text: reason ? ('查不到：' + reason) : '该地址未提供余额接口' }
+    }
+    const src = { relay: '中转站', breeze: 'BreezeBlue', 'one-api': 'one-api', 'openai-billing': 'OpenAI' }[bal.source] || bal.source || ''
+    return { ok: true, text: (bal.display || '—') + (src ? ' · ' + src : '') }
+  })()
 
   const rows = [
     {
-      name: 'BreezeBlue TTS',
-      ok: !!(b.configured && b.voiceId),
+      name: '语音 API',
+      ok: !!(b.configured && hasVoice),
       detail: b.configured
-        ? (b.voiceId ? ('音色 ' + b.voiceId.slice(0, 16) + '… · ' + (b.model || '?') + ' · ' + (b.lang || 'zh') + (b.boost ? ' · 贴近原声' : '')) : '未填音色 ID')
+        ? ((hasVoice ? ('音色 ' + vid.slice(0, 16) + (vid.length > 16 ? '…' : '')) : '未填音色 ID') +
+           ' · ' + (b.model || '?') + ' · ' + (b.lang || 'zh') +
+           (host ? ' · ' + host : '') + (b.boost ? ' · 贴近原声' : ''))
         : '未配置密钥',
     },
     {
@@ -1385,6 +1414,20 @@ async function refreshVoiceHealth() {
       detail: (rate.inMinute != null ? rate.inMinute + '/' + rate.maxPerMinute : '—') +
         ' · ' + (rate.inHour != null ? rate.inHour + '/' + rate.maxPerHour : '—'),
     },
+    {
+      name: '账户余额',
+      ok: balText.ok,
+      detail: balText.text,
+      mono: true,
+    },
+    {
+      name: '今日用量',
+      ok: true,
+      detail: (r.usage && r.usage.calls)
+        ? (r.usage.calls + ' 次合成 · ' + r.usage.chars + ' 字' +
+           (r.usage.lastAt ? ' · 最后一次 ' + new Date(r.usage.lastAt).toLocaleTimeString('zh-CN', { hour12: false }) : ''))
+        : '今天还没合成过',
+    },
   ]
 
   box.innerHTML = '<div class="kv-grid">' + rows.map((x) =>
@@ -1401,7 +1444,7 @@ async function refreshVoiceHealth() {
 async function loadVoiceConfig() {
   const box = $('voiceConfig')
   if (!box) return
-  box.innerHTML = loadingHtml()
+  if (!VOICE_SCHEMA) box.innerHTML = loadingHtml()
   try {
     const r = await api('/dsh-mind-api/settings')
     if (!r || !r.schema || !r.schema.voice) {
@@ -1409,8 +1452,8 @@ async function loadVoiceConfig() {
       return
     }
     VOICE_SCHEMA = r.schema.voice
-    VOICE_VALUES = r.values || {}
-    VOICE_DIRTY = new Set()
+    const draft = Object.fromEntries([...VOICE_DIRTY].map(key => [key, VOICE_VALUES[key]]))
+    VOICE_VALUES = { ...r.values, ...draft }
     renderVoiceConfig()
   } catch (e) {
     box.innerHTML = errorHtml(e.message)
@@ -1423,10 +1466,8 @@ function renderVoiceConfig() {
   const g = VOICE_SCHEMA
   const fields = Object.entries(g.fields || {})
 
-  box.innerHTML =
-    '<div style="font-size:var(--fs-xs);color:var(--text-tertiary);margin-bottom:12px">' +
-      esc(g.desc || '') + '</div>' +
-    fields.map(([k, def]) => {
+  const ADVANCED = new Set(['proxy', 'maxPerMin', 'maxPerHour'])
+  const renderField = ([k, def]) => {
       const key = 'voice.' + k
       const val = VOICE_VALUES[key]
       const dirty = VOICE_DIRTY.has(key)
@@ -1436,9 +1477,20 @@ function renderVoiceConfig() {
             (dirty ? ' <span class="chip chip-warn" style="font-size:10px">已改</span>' : '') + '</label>' +
           (def.desc ? '<div class="field-desc">' + esc(def.desc) + '</div>' : '') +
         '</div>' +
-        '<div class="field-control">' + renderVoiceField(k, def, val) + '</div>' +
+        '<div class="field-control">' + renderVoiceField(k, def, val) +
+          (k === 'model' ? ' <button class="btn btn-ghost btn-sm" id="voiceModelFetch" title="按上面的 API 地址重新拉取模型列表">获取模型</button>' : '') +
+        '</div>' +
       '</div>'
-    }).join('') +
+  }
+  box.innerHTML =
+    '<div class="cfg-desc">' + esc(g.desc || '') + '</div>' +
+    fields.filter(([k]) => !ADVANCED.has(k)).map(renderField).join('') +
+    '<details class="cfg-advanced">' +
+      '<summary>高级设置<span class="cfg-adv-hint">代理 · 频率上限</span></summary>' +
+      '<div class="cfg-advanced-body">' +
+        fields.filter(([k]) => ADVANCED.has(k)).map(renderField).join('') +
+      '</div>' +
+    '</details>' +
     '<div class="settings-footer">' +
       '<span class="settings-status">' + (VOICE_DIRTY.size ? VOICE_DIRTY.size + ' 项待保存' : '未修改') + '</span>' +
       '<div class="spacer"></div>' +
@@ -1471,8 +1523,8 @@ function renderVoiceField(k, def, val) {
       '</select>'
   }
   return '<input class="input" id="' + id + '" data-vkey="' + esc(k) + '"' +
-    ' value="' + esc(val == null ? '' : val) + '"' +
-    (k === 'apiKey' ? ' placeholder="sk-... 或留空用环境变量"' : '') + '>'
+    (k === 'apiKey' ? ' type="password" autocomplete="off" placeholder="sk-... 或留空用环境变量"' : '') +
+    ' value="' + esc(val == null ? '' : val) + '">'
 }
 
 function bindVoiceConfig(box) {
@@ -1481,7 +1533,8 @@ function bindVoiceConfig(box) {
     const handler = () => {
       VOICE_VALUES['voice.' + k] = (el.type === 'checkbox') ? el.checked : el.value
       VOICE_DIRTY.add('voice.' + k)
-      renderVoiceConfig()
+      el.closest('.field-row')?.classList.add('dirty')
+      box.querySelector('.settings-status').textContent = VOICE_DIRTY.size + ' 项待保存'
     }
     el.addEventListener(el.tagName === 'SELECT' || el.type === 'checkbox' ? 'change' : 'input', handler)
   })
@@ -1490,6 +1543,32 @@ function bindVoiceConfig(box) {
   if (save) save.onclick = saveVoiceConfig
   const reset = $('voiceReset')
   if (reset) reset.onclick = resetVoiceConfig
+  const fetchBtn = $('voiceModelFetch')
+  if (fetchBtn) fetchBtn.onclick = fetchVoiceModelsManual
+}
+
+/** 手动拉模型：优先用表单里当前填的地址/key（还没保存也能试），拉完直接刷新下拉 */
+async function fetchVoiceModelsManual() {
+  const btn = $('voiceModelFetch')
+  const old = btn ? btn.textContent : ''
+  if (btn) { btn.disabled = true; btn.textContent = '拉取中…' }
+  const q = []
+  const baseUrl = String(VOICE_VALUES['voice.baseUrl'] || '').trim()
+  const apiKey = String(VOICE_VALUES['voice.apiKey'] || '').trim()
+  if (baseUrl) q.push('baseUrl=' + encodeURIComponent(baseUrl))
+  if (apiKey) q.push('apiKey=' + encodeURIComponent(apiKey))
+  try {
+    const r = await api('/dsh-mind-api/voice/models' + (q.length ? ('?' + q.join('&')) : ''))
+    const list = (r && r.models) || []
+    if (r && r.ok && r.source === 'api') toast('拉到 ' + list.length + ' 个模型', 'ok')
+    else toast('没拉到模型（已回退内置 ' + list.length + ' 个）—— 检查 API 地址 / key / 代理', 'error')
+    await loadVoiceConfig()
+  } catch (e) {
+    toast('拉取失败：' + ((e && e.message) || e), 'error')
+  } finally {
+    const again = $('voiceModelFetch')
+    if (again) { again.disabled = false; again.textContent = old || '获取模型' }
+  }
 }
 
 async function saveVoiceConfig() {
@@ -1503,14 +1582,18 @@ async function saveVoiceConfig() {
     if (r && r.ok === false) { toast('保存失败：' + (r.error || ''), 'error'); return }
     toast('已保存 ' + Object.keys(patch).length + ' 项', 'ok')
     VOICE_DIRTY.clear()
+    // 地址或 key 变了，模型列表要跟着新地址重拉；不阻塞表单刷新
+    refreshVoiceModels().then(() => { loadVoiceConfig(); refreshVoiceHealth() })
     loadVoiceConfig()
     refreshVoiceHealth()
   } catch (e) { toast('保存失败：' + e.message, 'error') }
 }
 
 async function resetVoiceConfig() {
+  if (!confirm('将语音设置恢复默认值？')) return
   try {
     await post('/dsh-mind-api/settings/reset', { group: 'voice' })
+    VOICE_DIRTY.clear()
     toast('已恢复默认', 'ok')
     loadVoiceConfig()
   } catch (e) { toast('重置失败：' + e.message, 'error') }
@@ -1556,16 +1639,42 @@ async function voiceTestSend() {
 }
 
 async function voiceCheckBalance() {
-  const box = $('voiceTestResult')
+  const box = $('voiceBalanceBox') || $('voiceTestResult')
+  if (!box) return
   box.innerHTML = loadingHtml('查询中…')
   try {
     const r = await api('/dsh-mind-api/voice/balance')
     if (!r || !r.ok) {
-      box.innerHTML = '<div class="chip chip-warn">失败</div> <span>' + esc(r && r.error || '未知') + '</span>'
+      box.innerHTML = '<div class="chip chip-warn">失败</div> <span>' + esc((r && r.error) || '未知错误') + '</span>'
       return
     }
-    box.innerHTML = '<div class="kv-grid"><div class="kv-key">余额</div><div class="kv-val">' +
-      esc(JSON.stringify(r.balance || {}).slice(0, 200)) + '</div></div>'
+    // 旧后端还没重启时没有 supported 字段，别显示成"余额 —"
+    if (r.supported === undefined) {
+      box.innerHTML = '<div class="chip chip-warn">后端未更新</div> <span>重启 dsh web 后这里会显示余额查询结果。</span>'
+      return
+    }
+    // 服务商不提供余额接口（很多自建中转站只有 /v1/models 和 TTS）
+    if (r.supported === false) {
+      const tried = (r.tried || []).map((t) => (t.path || '') + ' → ' + (t.status || 0)).join('　')
+      const reason = r.reason ? String(r.reason).slice(0, 160) : ''
+      const hint = r.hint || '已试过的接口都在下面，都是 404/401。'
+      box.innerHTML =
+        '<div class="chip chip-warn">查不到余额</div> ' +
+        '<div class="kv-grid" style="margin-top:8px">' +
+          '<div class="kv-key">服务端返回</div><div class="kv-val">' + esc(reason || '—') + '</div>' +
+          '<div class="kv-key">说明</div><div class="kv-val">' + esc(hint) + '</div>' +
+          '<div class="kv-key">已尝试</div><div class="kv-val">' + esc(tried || '—') + '</div>' +
+        '</div>'
+      return
+    }
+    const srcName = { breeze: 'BreezeBlue', 'one-api': 'one-api / new-api', 'openai-billing': 'OpenAI 计费接口' }[r.source] || r.source || ''
+    box.innerHTML =
+      '<div class="kv-grid">' +
+        '<div class="kv-key"><span class="dot dot-ok"></span>账户余额</div>' +
+        '<div class="kv-val">' + esc(r.display || '—') + '</div>' +
+        '<div class="kv-key">来源</div>' +
+        '<div class="kv-val">' + esc(srcName) + '</div>' +
+      '</div>'
   } catch (e) {
     box.innerHTML = '<div class="chip chip-warn">失败</div> <span>' + esc(e.message) + '</span>'
   }
@@ -1578,121 +1687,65 @@ function loadMemView() {
   loadMemAudit()
 }
 
-async function refreshMemList() {
-  const box = $('memList')
-  if (!box) return
+async function refreshMemList(offset = 0) {
+  const request = ++memRequest
+  const box = $('memList'), pages = $('memPages'), sel = $('memKind')
+  const args = new URLSearchParams({ q: $('memSearch').value.trim(), kind: sel.value, sort: $('memSort').value, offset, limit: 30 })
+  pages.replaceChildren()
   box.innerHTML = loadingHtml()
   try {
-    if (!ALL_MEM.length) {
-      const r = await api('/dsh-mind-api/graph?limit=400')
-      ALL_MEM = ((r && r.nodes) || []).filter((n) => n.group !== 'entity')
+    const data = await api('/dsh-mind-api/memory/list?' + args)
+    if (request !== memRequest) return
+    const { items, kinds, total, limit } = data
+    if (offset && offset >= total) return refreshMemList(0)
+    const selected = sel.value
+    sel.replaceChildren(new Option('全部类型', ''))
+    for (const kind of kinds) sel.add(new Option(kindLabel(kind), kind))
+    sel.value = selected
+    $('memCount').textContent = total ? `${offset + 1}–${offset + items.length} / ${total} 条` : '0 条'
+    box.innerHTML = items.map((m, i) => `
+      <button class="memory-row" data-mem="${esc(m.id)}" style="--kc:${kindColor(m.kind)}">
+        <span class="body"><span class="meta"><span class="type-tag"><i class="chip-dot"></i>${esc(kindLabel(m.kind))}</span>
+        <time>${relTime(m.ts)}</time>${m.confirmed ? '<span class="confirmed">已确认</span>' : m.isInference ? '<span>推断</span>' : ''}</span>
+        <span class="text">${esc(m.label)}</span><span class="byline">${esc(m.source)} · 访问 ${m.accessCount} 次</span></span>
+        <span class="weight" title="重要度"><b>${Math.round(100 * m.importance)}%</b><span><i style="width:${100 * m.importance}%"></i></span></span>
+      </button>`).join('') || emptyHtml('没有符合条件的记忆', '可更换关键词或清除筛选条件')
+    box.querySelectorAll('[data-mem]').forEach((row, i) => { row.onclick = () => openModal(items[i]) })
+    if (total > limit) {
+      pages.innerHTML = `<button class="btn btn-ghost" ${!offset ? 'disabled' : ''}>上一页</button>
+        <span>第 ${1 + Math.floor(offset / limit)} / ${Math.ceil(total / limit)} 页</span>
+        <button class="btn btn-ghost" ${offset + limit >= total ? 'disabled' : ''}>下一页</button>`
+      pages.querySelectorAll('button').forEach((btn, i) => { btn.onclick = () => {
+        refreshMemList(offset + (i ? limit : -limit))
+        $('view-mem').scrollTop = 0
+      } })
     }
-    const sel = $('memKind')
-    if (sel.options.length <= 1) {
-      const kinds = Array.from(new Set(ALL_MEM.map((n) => n.kind))).sort()
-      sel.innerHTML = '<option value="">全部类型</option>' +
-        kinds.map((k) => '<option value="' + esc(k) + '">' + kindLabel(k) + '</option>').join('')
-    }
-    renderMemRows()
   } catch (e) {
-    box.innerHTML = errorHtml(e.message)
-  }
-}
-
-function renderMemRows() {
-  const box = $('memList')
-  const q = ($('memSearch').value || '').trim().toLowerCase()
-  const kind = $('memKind').value
-  const sort = $('memSort').value
-
-  let arr = ALL_MEM.slice()
-  if (kind) arr = arr.filter((n) => n.kind === kind)
-  if (q) arr = arr.filter((n) => String(n.label || '').toLowerCase().includes(q))
-
-  if (sort === 'importance') arr.sort((a, b) => (b.importance || 0) - (a.importance || 0))
-  else if (sort === 'access') arr.sort((a, b) => (b.accessCount || 0) - (a.accessCount || 0))
-  else if (sort === 'time-asc') arr.sort((a, b) => (a.ts || 0) - (b.ts || 0))
-  else arr.sort((a, b) => (b.ts || 0) - (a.ts || 0))
-
-  const withTs = ALL_MEM.filter((n) => n.ts)
-  let range = ''
-  if (withTs.length) {
-    const mn = Math.min.apply(null, withTs.map((n) => n.ts))
-    const mx = Math.max.apply(null, withTs.map((n) => n.ts))
-    const f = (t) => { const d = new Date(t); return (d.getMonth() + 1) + '/' + d.getDate() }
-    range = ' · ' + f(mn) + '~' + f(mx)
-  }
-  $('memCount').textContent = '显示 ' + Math.min(memShown, arr.length) + ' / ' + arr.length + range
-
-  const shown = arr.slice(0, memShown)
-  box.innerHTML = (shown.length ? shown.map((n) => {
-    const imp = n.importance != null ? n.importance : null
-    const col = imp != null ? (imp >= 0.75 ? 'var(--accent-amber)' : (imp >= 0.5 ? 'var(--accent-blue)' : 'var(--text-tertiary)')) : 'var(--text-tertiary)'
-    return '<div class="memory-row" data-mem="' + esc(n.id) + '">' +
-      '<div class="body">' +
-        '<div class="text">' + esc(String(n.label || '').slice(0, 120)) + '</div>' +
-        '<div class="meta">' +
-          '<span class="chip"><span class="chip-dot" style="background:' + kindColor(n.kind) + '"></span>' +
-            kindLabel(n.kind) + '</span>' +
-          (imp != null ?
-            '<span class="importance-bar"><span style="font-size:10.5px;color:' + col + '">' + imp.toFixed(2) + '</span>' +
-            '<span class="importance-track"><span class="importance-fill" style="width:' + (imp * 100) +
-            '%;background:' + col + '"></span></span></span>' : '') +
-          '<span class="chip">' + relTime(n.ts) + '</span>' +
-          (n.source ? '<span class="chip">' + esc(n.source) + '</span>' : '') +
-        '</div>' +
-      '</div></div>'
-  }).join('') : emptyHtml('没有符合条件的记忆', '试试放宽筛选条件')) +
-    (arr.length > shown.length
-      ? '<div style="text-align:center;margin-top:14px"><button class="btn btn-ghost btn-sm" id="memMore">加载更多（还有 ' +
-        (arr.length - shown.length) + ' 条）</button></div>'
-      : '')
-
-  const more = $('memMore')
-  if (more) more.onclick = () => { memShown += 300; renderMemRows() }
-
-  // 事件委托（列表会重绘，避免绑到旧节点）
-  if (!box.dataset.delegated) {
-    box.dataset.delegated = '1'
-    box.addEventListener('click', (ev) => {
-      const row = ev.target.closest ? ev.target.closest('.memory-row[data-mem]') : null
-      if (!row) return
-      const item = ALL_MEM.find((x) => x.id === row.dataset.mem)
-      if (item) openModal(item)
-    })
+    if (request !== memRequest) return
+    $('memCount').textContent = '—'
+    box.innerHTML = errorHtml(e.message, '重试')
+    box.querySelector('button').onclick = () => refreshMemList(offset)
   }
 }
 
 async function doMemQuery() {
-  const q = ($('memQuery').value || '').trim()
-  if (!q) return
-  const box = $('memHits')
-  box.innerHTML = loadingHtml('检索')
+  const request = ++queryRequest
+  const q = $('memQuery').value.trim(), box = $('memHits')
+  if (!q) { box.replaceChildren(); $('memQuery').focus(); return }
+  box.innerHTML = loadingHtml('检索中')
   try {
-    const r = await api('/dsh-mind-api/query?q=' + encodeURIComponent(q))
-    const hits = (r && r.hits) || []
-    box.innerHTML = hits.length ? hits.map((h) =>
-      '<div class="memory-row" data-mem="' + esc(h.id) + '"><div class="body">' +
-        '<div class="text">' + esc(String(h.text || '').slice(0, 140)) + '</div>' +
-        '<div class="meta">' +
-          '<span class="chip">' + esc(kindLabel(h.kind)) + '</span>' +
-          '<span class="chip">' + (h.score || 0).toFixed(3) + '</span>' +
-        '</div>' +
-      '</div></div>'
-    ).join('') : '<div style="color:var(--text-tertiary);font-size:var(--fs-xs);padding:8px">无命中</div>'
-    box.querySelectorAll('[data-mem]').forEach((e) => {
-      e.onclick = () => {
-        const t = ALL_MEM.find((x) => x.id === e.dataset.mem)
-        if (t) openModal(t)
-        else {
-          const hit = hits.find((h) => h.id === e.dataset.mem)
-          if (hit) openModal({ id: hit.id, kind: hit.kind, label: hit.text, importance: null, ts: null })
-        }
-      }
+    const result = await api('/dsh-mind-api/query?q=' + encodeURIComponent(q))
+    if (request !== queryRequest) return
+    const hits = result?.hits || []
+    box.innerHTML = hits.map(h => `<button class="memory-row" data-mem="${esc(h.id)}"><span class="body">
+      <span class="meta">${esc(kindLabel(h.kind))}<strong>综合 ${h.score.toFixed(3)}</strong></span>
+      <span class="text">${esc(h.text)}</span><span class="byline">关键词 ${h.why?.keyword ?? '—'} · 语义 ${h.why?.semantic ?? '—'} · 余弦 ${h.why?.cos ?? '—'}</span>
+      </span></button>`).join('') || emptyHtml('未召回相关记忆', '试试更短的关键词或同义词')
+    box.querySelectorAll('[data-mem]').forEach((el, i) => {
+      const h = hits[i]
+      el.onclick = () => openModal({ ...h, label: h.text, ts: h.created_at })
     })
-  } catch (e) {
-    box.innerHTML = errorHtml(e.message)
-  }
+  } catch (e) { if (request === queryRequest) box.innerHTML = errorHtml(e.message) }
 }
 
 async function loadMemRecent() {
@@ -2380,6 +2433,7 @@ async function showRole(name) {
 
 async function loadTokenView() {
   const sum = $('tokenSummary')
+  const meta = $('tokenMeta')
   const rec = $('tokenRecent')
   sum.innerHTML = loadingHtml('读取用量')
 
@@ -2392,7 +2446,7 @@ async function loadTokenView() {
 
   try {
     const r = await api('/dsh-mind-api/bridge/api/tokens/summary')
-    if (!r || (r.ok === false && r.error)) { sum.innerHTML = errorHtml((r && r.error) || '读取失败'); return }
+    if (!r || (r.ok === false && r.error)) { sum.innerHTML = errorHtml(r?.error || '读取失败'); meta.innerHTML = emptyHtml('暂无计价数据'); rec.innerHTML = emptyHtml('暂无调用记录'); return }
 
     const tier = r.nowTier || {}
     const tot = r.totals || {}
@@ -2401,18 +2455,21 @@ async function loadTokenView() {
     const money = (v, d) => v == null ? '—' : (r.symbol || '¥') + Number(v).toFixed(d == null ? 2 : d)
 
     sum.innerHTML =
-      '<div class="metric-row" style="margin-bottom:16px">' +
-        '<div class="metric"><div class="metric-value">' + money(tot.cost) + '</div><div class="metric-label">累计花费</div></div>' +
+      '<div class="token-hero"><div class="token-hero-value">' + money(tot.cost) + '</div>' +
+        '<div class="token-hero-label">累计花费 · 全部轮次</div></div>' +
+      '<div class="metric-row token-metrics">' +
         '<div class="metric"><div class="metric-value">' + fmt(tot.inputTokens) + '</div><div class="metric-label">输入 tokens</div></div>' +
         '<div class="metric"><div class="metric-value">' + fmt(bk.output) + '</div><div class="metric-label">输出 tokens</div></div>' +
-      '</div>' +
+        '<div class="metric"><div class="metric-value">' + esc(rate) + '</div><div class="metric-label">缓存命中</div></div>' +
+      '</div>'
+    if (meta) meta.innerHTML =
       '<div class="kv-grid">' +
         '<div class="kv-key">模型</div><div class="kv-val">' + esc(tier.model || '—') + '</div>' +
         '<div class="kv-key">计价版本</div><div class="kv-val">' + esc(r.priceVersion || '—') + '</div>' +
-        '<div class="kv-key">缓存命中</div><div class="kv-val">' + esc(rate) + '（读 ' + fmt(bk.cacheHit) + '）</div>' +
         '<div class="kv-key">轮次/步</div><div class="kv-val">' + (tot.turns != null ? tot.turns : '—') +
           ' / ' + (tot.steps != null ? tot.steps : '—') + '</div>' +
         '<div class="kv-key">每轮均耗</div><div class="kv-val">' + money(tot.avgCostPerTurn, 3) + '</div>' +
+        '<div class="kv-key">缓存读入</div><div class="kv-val">' + fmt(bk.cacheHit) + '</div>' +
       '</div>'
   } catch (e) {
     sum.innerHTML = errorHtml(e.message)
@@ -2534,7 +2591,23 @@ function renderSettingsBody() {
     return renderField(key, fk, def, val)
   }).join('')
 
-  box.innerHTML =
+  // 向量检索组带一张连接状态卡（对齐语音页的交互：只有连接状态 / 拉模型 / 回填，没有余额）
+  const statusCard = g.statusCard === 'embed'
+    ? '<div class="settings-group" data-embed-card="1">' +
+        '<div class="settings-group-head">' +
+          '<h3>连接状态</h3>' +
+          '<div class="desc">测一次真实调用，确认地址 / Key / 模型能用；模型下拉来自你这个地址的 GET /models（自建服务也行）。</div>' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+            '<button class="btn btn-primary btn-sm" data-embed-test="1">测试连接</button>' +
+            '<button class="btn btn-ghost btn-sm" data-embed-models="1">获取模型</button>' +
+            '<button class="btn btn-ghost btn-sm" data-embed-sync="1">回填向量</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="settings-group-body"><div id="embedHealth">' + loadingHtml('检测连接') + '</div></div>' +
+      '</div>'
+    : ''
+
+  box.innerHTML = statusCard +
     '<div class="settings-group">' +
       '<div class="settings-group-head">' +
         '<h3>' + esc(g.label || SET_ACTIVE_GROUP) + '</h3>' +
@@ -2548,6 +2621,16 @@ function renderSettingsBody() {
 
   const rb = box.querySelector('[data-reset]')
   if (rb) rb.onclick = () => resetGroup(rb.dataset.reset)
+
+  if (g.statusCard === 'embed') {
+    const t = box.querySelector('[data-embed-test]')
+    if (t) t.onclick = testEmbedConnection
+    const m = box.querySelector('[data-embed-models]')
+    if (m) m.onclick = fetchEmbedModelsFromForm
+    const s = box.querySelector('[data-embed-sync]')
+    if (s) s.onclick = syncEmbedVectors
+    loadEmbedHealth()
+  }
 }
 
 function renderField(key, fieldKey, def, val) {
@@ -2577,10 +2660,15 @@ function renderField(key, fieldKey, def, val) {
         ' step="' + (def.step || 1) + '">' +
       (def.unit ? '<span class="num-unit">' + esc(def.unit) + '</span>' : '')
   } else if (def.type === 'enum') {
-    control = '<select class="field-select" id="' + id + '" data-key="' + esc(key) + '">' +
-      def.options.map((o) => '<option value="' + esc(o) + '"' +
-        (o === val ? ' selected' : '') + '>' + esc(o) + '</option>').join('') +
-      '</select>'
+    const opts = Array.isArray(def.options) ? def.options.slice() : []
+    if (val && !opts.includes(val)) opts.unshift(String(val))
+    control = '<span style="display:inline-flex;gap:8px;align-items:center">' +
+      '<select class="field-select" id="' + id + '" data-key="' + esc(key) + '">' +
+        opts.map((o) => '<option value="' + esc(o) + '"' +
+          (o === val ? ' selected' : '') + '>' + esc(o) + '</option>').join('') +
+      '</select>' +
+      (def.fetchOptions ? '<button class="btn btn-ghost btn-sm" data-fetch-options="' + esc(fieldKey) + '">获取模型</button>' : '') +
+      '</span>'
   } else if (def.type === 'list') {
     control = '<div class="field-multi" data-key="' + esc(key) + '">' +
       def.options.map((o) => {
@@ -2591,16 +2679,16 @@ function renderField(key, fieldKey, def, val) {
       '</div>'
   } else if (def.type === 'text') {
     const wide = String(val || '').length > 20 || /路径|path|dir/i.test(fieldKey)
-    control = '<input type="text" class="field-text' + (wide ? ' wide' : '') +
+    control = '<input type="' + (/apiKey/i.test(fieldKey) ? 'password' : 'text') + '" class="field-text' + (wide ? ' wide' : '') +
       '" id="' + id + '" data-key="' + esc(key) + '" value="' + esc(val == null ? '' : val) +
       '" placeholder="' + esc(def.desc && def.desc.includes('留空') ? '留空则自动' : '') + '">'
   }
 
   return '<div class="field-row' + (dirty ? ' changed' : '') + '" data-row="' + esc(key) + '">' +
     '<div class="field-info">' +
-      '<div class="field-label">' + esc(def.label || fieldKey) +
+      '<label class="field-label" for="' + id + '">' + esc(def.label || fieldKey) +
         (dirty ? '<span class="badge">已改</span>' : '') +
-      '</div>' +
+      '</label>' +
       (def.desc ? '<div class="field-desc">' + esc(def.desc) + '</div>' : '') +
     '</div>' +
     '<div class="field-control">' + control + '</div>' +
@@ -2611,7 +2699,7 @@ function renderField(key, fieldKey, def, val) {
 
 function bindFieldEvents(box) {
   /* 数字 + 滑块：双向同步 */
-  box.querySelectorAll('input[data-key]').forEach((inp) => {
+  box.querySelectorAll('input[data-key],select[data-key]').forEach((inp) => {
     const key = inp.dataset.key
     const type = inp.type
 
@@ -2642,13 +2730,18 @@ function bindFieldEvents(box) {
       updateSettingsStatus()
     }
 
-    inp.addEventListener(type === 'range' ? 'input' : 'change', () => onChange(inp.value))
+    inp.addEventListener(['range', 'text', 'password'].includes(type) ? 'input' : 'change', () => onChange(inp.value))
     if (type === 'number') {
       inp.addEventListener('input', () => {
         // 输入过程中不夹范围，失焦再夹
       })
       inp.addEventListener('blur', () => onChange(inp.value))
     }
+  })
+
+  /* 动态选项（目前用于向量模型：点一下向当前地址的 /models 拉） */
+  box.querySelectorAll('[data-fetch-options]').forEach((btn) => {
+    btn.onclick = () => { fetchEmbedModelsFromForm() }
   })
 
   /* 多选 */
@@ -2744,7 +2837,7 @@ async function saveSettings() {
   } catch (e) {
     toast(e.message, 'err')
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '保存' }
+    if (btn) { btn.disabled = SET_DIRTY.size === 0; btn.textContent = '保存' }
   }
 }
 
@@ -2754,14 +2847,148 @@ async function resetGroup(groupName) {
   try {
     const r = await post('/dsh-mind-api/settings/reset', { group: groupName })
     if (r && r.ok) {
-      SET_VALUES = Object.assign({}, r.values)
-      SET_ORIGINAL = Object.assign({}, r.values)
-      SET_DIRTY.clear()
+      SET_ORIGINAL = { ...r.values }
+      for (const key of SET_DIRTY) if (key.startsWith(groupName + '.')) SET_DIRTY.delete(key)
+      const draft = Object.fromEntries([...SET_DIRTY].map(key => [key, SET_VALUES[key]]))
+      SET_VALUES = { ...r.values, ...draft }
       renderSettingsBody()
       updateSettingsStatus()
       toast('「' + label + '」已恢复默认', 'ok')
     } else toast((r && r.error) || '重置失败', 'err')
   } catch (e) { toast(e.message, 'err') }
+}
+
+/* ───────────── 向量检索：连接状态 / 拉模型 / 回填 ───────────── */
+
+/** 连接状态卡：一次真实调用 + 索引覆盖情况（没有余额那一项） */
+async function loadEmbedHealth() {
+  const box = $('embedHealth')
+  if (!box) return
+  box.innerHTML = loadingHtml('检测连接')
+  let r = null
+  try { r = await api('/dsh-mind-api/embed/health') } catch (e) { r = null }
+  if (!r || !r.ok) { box.innerHTML = errorHtml((r && r.error) || '读取失败'); return }
+
+  const idx = r.index || {}
+  const dims = r.dimensions || r.configuredDimensions || '—'
+  const rows = [
+    {
+      name: '向量服务',
+      ok: !!r.reachable,
+      detail: r.reachable
+        ? ('连通 · ' + r.latencyMs + 'ms · ' + dims + ' 维')
+        : (r.error || '不可用'),
+    },
+    {
+      name: '模型',
+      ok: !!r.model,
+      detail: (r.model || '—') + ' · ' + (r.keyPresent ? 'Key 已配置' : '缺 API Key'),
+    },
+    {
+      name: '索引覆盖',
+      ok: Number(idx.coverage || 0) >= 0.999,
+      detail: Math.max(0, (idx.activeMemories || 0) - (idx.pending || 0)) + '/' + (idx.activeMemories || 0) + ' 条' +
+        (idx.pending ? (' · 待补 ' + idx.pending) : '') +
+        (idx.stale ? (' · 过期 ' + idx.stale) : ''),
+    },
+    {
+      name: '检索开关',
+      ok: r.enabled === true,
+      detail: r.enabled ? '已启用（关键词 + 语义）' : '已关闭（纯关键词）',
+    },
+    {
+      name: '自动回填',
+      ok: r.autoSync !== false,
+      detail: r.autoSync !== false ? '每 60 秒补 16 条' : '已关闭（手动点「回填向量」）',
+    },
+  ]
+
+  box.innerHTML = '<div class="kv-grid">' + rows.map((x) =>
+    '<div class="kv-key"><span class="dot' + (x.ok ? ' dot-ok' : ' dot-warn') + '"></span>' + esc(x.name) + '</div>' +
+    '<div class="kv-val">' + esc(x.detail) + '</div>'
+  ).join('') + '</div>'
+}
+
+/** 测试连接：用表单里当前填的地址/Key（没保存也能试），成功后刷新状态卡 */
+async function testEmbedConnection() {
+  const btn = document.querySelector('[data-embed-test]')
+  const old = btn ? btn.textContent : ''
+  if (btn) { btn.disabled = true; btn.textContent = '测试中…' }
+  try {
+    const r = await post('/dsh-mind-api/embed/test', {
+      text: '向量接口自检：今天天气不错',
+      baseUrl: String(SET_VALUES['embed.baseUrl'] || '').trim(),
+      apiKey: String(SET_VALUES['embed.apiKey'] || '').trim(),
+      model: String(SET_VALUES['embed.model'] || '').trim(),
+    })
+    if (r && r.ok) toast('连通正常 · ' + r.dimensions + ' 维 · ' + r.ms + 'ms', 'ok')
+    else toast('连接失败：' + ((r && r.error) || '未知错误'), 'error')
+    await loadEmbedHealth()
+  } catch (e) {
+    toast('测试失败：' + ((e && e.message) || e), 'error')
+  } finally {
+    const again = document.querySelector('[data-embed-test]')
+    if (again) { again.disabled = false; again.textContent = old || '测试连接' }
+  }
+}
+
+/** 拉模型：向当前地址的 GET /models 取，成功后就地刷新下拉（保留未保存的编辑） */
+async function fetchEmbedModelsFromForm() {
+  const btn = document.querySelector('[data-embed-models]') || document.querySelector('[data-fetch-options]')
+  const old = btn ? btn.textContent : ''
+  if (btn) { btn.disabled = true; btn.textContent = '拉取中…' }
+  const q = []
+  const baseUrl = String(SET_VALUES['embed.baseUrl'] || '').trim()
+  const apiKey = String(SET_VALUES['embed.apiKey'] || '').trim()
+  if (baseUrl) q.push('baseUrl=' + encodeURIComponent(baseUrl))
+  if (apiKey) q.push('apiKey=' + encodeURIComponent(apiKey))
+  try {
+    const r = await api('/dsh-mind-api/embed/models' + (q.length ? ('?' + q.join('&')) : ''))
+    const list = (r && r.models) || []
+    if (r && r.ok && r.source === 'api') toast('拉到 ' + list.length + ' 个模型', 'ok')
+    else toast('没拉到模型（已回退 ' + list.length + ' 个）—— 检查地址 / Key', 'error')
+    await reloadSettingsPreservingEdits()
+  } catch (e) {
+    toast('拉取失败：' + ((e && e.message) || e), 'error')
+  } finally {
+    const again = document.querySelector('[data-embed-models]') || document.querySelector('[data-fetch-options]')
+    if (again) { again.disabled = false; again.textContent = old || '获取模型' }
+  }
+}
+
+/** 立刻补一批向量（后台本来每 60 秒补 16 条） */
+async function syncEmbedVectors() {
+  const btn = document.querySelector('[data-embed-sync]')
+  const old = btn ? btn.textContent : ''
+  if (btn) { btn.disabled = true; btn.textContent = '回填中…' }
+  try {
+    const r = await post('/dsh-mind-api/embed/sync', { limit: 64 })
+    if (r && r.ok !== false) {
+      const st = r
+      toast('本次补 ' + (st.embedded || 0) + ' 条 · 覆盖 ' + Math.round((st.coverage || 0) * 100) + '%' +
+        (st.pending ? (' · 仍待补 ' + st.pending) : ''), 'ok')
+    } else toast('回填失败：' + ((r && r.error) || '未知错误'), 'error')
+    await loadEmbedHealth()
+  } catch (e) {
+    toast('回填失败：' + ((e && e.message) || e), 'error')
+  } finally {
+    const again = document.querySelector('[data-embed-sync]')
+    if (again) { again.disabled = false; again.textContent = old || '回填向量' }
+  }
+}
+
+/** 重新拉 schema（拿到新模型列表），但保留用户还没保存的编辑 */
+async function reloadSettingsPreservingEdits() {
+  const keep = {}
+  for (const k of SET_DIRTY) keep[k] = SET_VALUES[k]
+  await loadSettings()
+  SET_DIRTY.clear()
+  for (const k of Object.keys(keep)) {
+    SET_VALUES[k] = keep[k]
+    SET_DIRTY.add(k)
+  }
+  renderSettingsBody()
+  updateSettingsStatus()
 }
 
 async function resetAllSettings() {
@@ -2783,6 +3010,61 @@ async function resetAllSettings() {
 /* ═══════════════════════════════════════════════════════════════════
    系统页
    ═══════════════════════════════════════════════════════════════════ */
+
+let updateState = null, updateBusy = false
+function renderUpdate(message, error = false) {
+  const s = updateState, target = s?.release
+  const installable = !!s?.local && s.available && !s.restart && !!target
+  const current = s ? `v${s.installed}` : '版本未知'
+  $('updateVersion').textContent = s?.restart ? `${current} 已安装` : `Fathom ${current}`
+  $('updateRunning').textContent = s ? 'v' + s.running : '—'
+  $('updateLatest').textContent = target ? 'v' + target.version : '尚未检查'
+  $('updateTime').textContent = s?.checkedAt ? fmtDate(s.checkedAt) : '—'
+  $('updateMessage').classList.toggle('release-error',error)
+  $('updateMessage').textContent = message || (
+    s?.restart ? '安装完成，请重启 DSH Web 以加载新版本。' :
+    !s?.local ? '请在本机通过 localhost 或 127.0.0.1 打开面板以升级。' :
+    s.busy ? '升级任务正在运行，请稍候。' :
+    installable ? `发现新版本 v${target.version}，可先查看更新日志。` :
+    !target ? '从 GitHub 检查正式版本，仅在确认后安装。' :
+    target.version === s.installed ? '当前已是最新稳定版。' : '本机版本高于最新发布的稳定版。')
+  $('updateBackup').hidden = !s?.lastInstall
+  $('updateBackup').textContent = s?.lastInstall ? `备份位置　${s.lastInstall.backup}` : ''
+  $('updateCheck').disabled = updateBusy || !!s?.restart || (!!s && !s.local) || !!s?.busy
+  $('updateCheck').classList.toggle('btn-ghost',installable)
+  $('updateCheck').classList.toggle('btn-primary',!installable)
+  $('updateCheck').lastElementChild.textContent = !s && error ? '重新读取' : target ? '重新检查' : '检查更新'
+  $('updateCheck').classList.toggle('working',updateBusy)
+  $('updateInstall').hidden = !installable
+  $('updateInstall').disabled = updateBusy || !!s?.busy
+  $('updateInstall').textContent = installable ? `安装 v${target.version}` : '安装更新'
+  $('updateNotes').href = 'https://github.com/ZeZhizhan/Fathom/blob/' + (target?.sha || 'main') + '/CHANGELOG.md'
+}
+async function loadUpdate(action = 'status') {
+  if (updateBusy) return
+  const release = updateState?.release
+  if (action === 'install') {
+    if (!release || !updateState.available) return
+    if (SET_DIRTY.size || VOICE_DIRTY.size) { toast('请先保存设置或语音页里的修改','err'); return }
+    if (!confirm(`从 ZeZhizhan/Fathom 安装 v${release.version}（${release.sha.slice(0,8)}）？\n程序文件将先备份，安装后需手动重启 DSH Web。`)) return
+  }
+  updateBusy = true
+  renderUpdate({status:'正在读取本机版本…',check:'正在检查 GitHub 正式版本…',install:'正在下载、校验并备份程序文件，请稍候…'}[action])
+  let error = ''
+  try {
+    const path = '/dsh-mind-api/update/' + action
+    const response = action === 'status' ? await api(path) : await post(path, action === 'install' ? { version: release.version, sha: release.sha } : {})
+    if (!response?.ok) throw new Error(response?.error || '无法读取版本信息')
+    updateState = response
+  } catch (e) {
+    error = e.message
+    if (action !== 'status' && updateState) updateState = { ...updateState, release:null, available:false, busy:false }
+  } finally {
+    updateBusy=false
+    renderUpdate(error,!!error)
+    if (updateState?.busy && currentView === 'update') setTimeout(() => { if (currentView==='update') loadUpdate() },1500)
+  }
+}
 
 async function loadSysView() {
   loadSysConn()
@@ -2895,7 +3177,49 @@ async function loadSysDb() {
    事件绑定
    ═══════════════════════════════════════════════════════════════════ */
 
+function bindCompanion() {
+  const root = $('companion')
+  const orb = $('companionOrb')
+  const bubble = $('companionBubble')
+  if (!root || !orb) return
+
+  const buildText = () => {
+    const mem = $('statMem') ? $('statMem').textContent : '—'
+    const fat = $('statFat') ? $('statFat').textContent : '—'
+    const st = $('statSleep') ? $('statSleep').textContent : '—'
+    return '记忆 ' + mem + ' 条 · 疲惫 ' + fat + ' · 现在' + st
+  }
+
+  orb.addEventListener('click', () => {
+    const open = root.getAttribute('data-state') !== 'orb'
+    root.setAttribute('data-state', open ? 'orb' : 'bubble')
+    if (!open && bubble) bubble.textContent = buildText()
+  })
+
+  // 有异常/提示时主动冒泡（保持克制：只在有话说时出现）
+  window.__companionSay = (text) => {
+    if (!bubble || !text) return
+    bubble.textContent = text
+    root.setAttribute('data-state', 'bubble')
+    setTimeout(() => { if (root.getAttribute('data-state') === 'bubble') root.setAttribute('data-state', 'orb') }, 9000)
+  }
+}
+
 function bindEvents() {
+  $('updateCheck').onclick = () => loadUpdate(updateState ? 'check' : 'status')
+  $('updateInstall').onclick = () => loadUpdate('install')
+  /* 顶部状态条：刷新 */
+  const topRefresh = $('topRefresh')
+  if (topRefresh) topRefresh.onclick = async () => {
+    topRefresh.disabled = true
+    try {
+      const state = await loadStats()
+      if (currentView === 'sky') await loadGraph()
+      if (currentView === 'mem') loadMemView()
+      toast(state ? '状态已刷新' : '服务未连接', state ? 'ok' : 'err')
+    } finally { topRefresh.disabled = false }
+  }
+
   /* 语音页按钮 */
   const vRefresh = $('voiceRefresh')
   if (vRefresh) vRefresh.onclick = refreshVoiceHealth
@@ -2955,7 +3279,7 @@ function bindEvents() {
       t = setTimeout(() => doSkySearch(search.value), 320)
     })
     search.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter') { clearTimeout(t); doSkySearch(search.value) }
+      if (ev.key === 'Enter' && !ev.isComposing) { clearTimeout(t); doSkySearch(search.value) }
     })
   }
 
@@ -2964,47 +3288,18 @@ function bindEvents() {
   const tgHalo = $('tgHalo')
   const tgRotate = $('tgRotate')
 
-  function syncDock() {
-    $('dkLabels').classList.toggle('active', tgLabels.checked)
-    $('dkHalo').classList.toggle('active', tgHalo.checked)
-    $('dkRotate').classList.toggle('active', tgRotate.checked)
-  }
-  ;[tgLabels, tgHalo, tgRotate].forEach((cb) => {
-    if (!cb) return
-    cb.addEventListener('change', () => {
-      if (U) {
-        U.setOption('labels', tgLabels.checked)
-        U.setOption('halo', tgHalo.checked)
-        U.setAutoRotate(tgRotate.checked)
-      }
-      syncDock()
+  for (const [button, input] of [['dkLabels',tgLabels],['dkHalo',tgHalo],['dkRotate',tgRotate]]) {
+    input.onchange = () => {
+      U?.applySettings({ halo:tgHalo.checked, autoRotate:tgRotate.checked })
+      for (const id of ['Labels','Halo','Rotate']) $('dk'+id).setAttribute('aria-pressed',String($('tg'+id).checked))
       updateLabels()
-    })
-  })
-
-  /* ── 星图：左下控制条 ── */
-  const dkReset = $('dkReset')
-  if (dkReset) dkReset.onclick = () => {
-    if (U) U.fitAll()
-    selectedCluster = null
-    renderClusterFilter()
-    toast('视角已重置', 'ok')
+    }
+    $(button).onclick = () => { input.checked = !input.checked; input.dispatchEvent(new Event('change')) }
   }
 
-  const dkLabels = $('dkLabels')
-  if (dkLabels) dkLabels.onclick = () => {
-    tgLabels.checked = !tgLabels.checked
-    tgLabels.dispatchEvent(new Event('change'))
-  }
-  const dkHalo = $('dkHalo')
-  if (dkHalo) dkHalo.onclick = () => {
-    tgHalo.checked = !tgHalo.checked
-    tgHalo.dispatchEvent(new Event('change'))
-  }
-  const dkRotate = $('dkRotate')
-  if (dkRotate) dkRotate.onclick = () => {
-    tgRotate.checked = !tgRotate.checked
-    tgRotate.dispatchEvent(new Event('change'))
+  $('dkReset').onclick = () => {
+    $('skySearch').value = ''
+    hideDrawer(); U?.fitAll()
   }
   const dkIn = $('dkZoomIn')
   if (dkIn) dkIn.onclick = () => { if (U) U.zoomBy(0.80) }
@@ -3027,6 +3322,13 @@ function bindEvents() {
   const mDel = $('modalDelete')
   if (mDel) mDel.onclick = () => { if (modalId) deleteMemory(modalId) }
 
+  $('memModal').addEventListener('keydown', ev => {
+    if (ev.key !== 'Tab') return
+    const buttons = $('memModal').querySelectorAll('button:not(:disabled),textarea:not(:disabled)')
+    const first = buttons[0], last = buttons[buttons.length - 1]
+    if (ev.shiftKey && ev.target === first) { ev.preventDefault(); last.focus() }
+    if (!ev.shiftKey && ev.target === last) { ev.preventDefault(); first.focus() }
+  })
   $('memModal').addEventListener('click', (ev) => {
     if (ev.target === $('memModal')) closeModal()
   })
@@ -3037,17 +3339,18 @@ function bindEvents() {
     let t = null
     ms.addEventListener('input', () => {
       clearTimeout(t)
-      t = setTimeout(() => { memShown = 200; renderMemRows() }, 240)
+      t = setTimeout(() => { refreshMemList() }, 240)
     })
   }
   const mk = $('memKind')
-  if (mk) mk.onchange = () => { memShown = 200; renderMemRows() }
+  if (mk) mk.onchange = () => { refreshMemList() }
   const mso = $('memSort')
-  if (mso) mso.onchange = () => { memShown = 200; renderMemRows() }
+  if (mso) mso.onchange = () => { refreshMemList() }
 
+  $('runQuery').onclick = doMemQuery
   const mq = $('memQuery')
   if (mq) {
-    mq.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') doMemQuery() })
+    mq.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && !ev.isComposing) doMemQuery() })
   }
 
   /* ── 经验卡 ── */
@@ -3194,20 +3497,19 @@ function bindEvents() {
   const sr = $('sysRefresh')
   if (sr) sr.onclick = loadSysConn
 
-  /* ── 移动端：面板折叠 ── */
-  const ph = $('skyPanelHead')
-  const panel = $('skyPanel')
-  if (ph && panel) {
-    ph.onclick = () => {
-      if (window.innerWidth <= 768) panel.classList.toggle('expanded')
-    }
-  }
-
+  $('skyPanelHead').onclick = () => setExplore($('skyPanel').inert)
+  $('panelClose').onclick = () => { setExplore(false); $('skyPanelHead').focus() }
   /* ── 键盘：Esc 关闭 ── */
   document.addEventListener('keydown', (ev) => {
+    if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key === '/' && currentView==='sky' && !$('memModal').classList.contains('open') && !/INPUT|TEXTAREA/.test(ev.target.tagName)) {
+      ev.preventDefault(); toggleMenu(false); setExplore(false); hideDrawer(); setImmersive(false); $('skySearch').focus()
+    }
     if (ev.key === 'Escape') {
-      if ($('memModal').classList.contains('open')) closeModal()
+      if (document.body.classList.contains('menu-open')) { toggleMenu(false); $('menuToggle').focus() }
+      else if ($('memModal').classList.contains('open')) closeModal()
       else if ($('skyDrawer').classList.contains('open')) hideDrawer()
+      else if (!$('skyPanel').inert) setExplore(false)
+      else setImmersive(false)
     }
   })
 
@@ -3249,13 +3551,37 @@ function applyDemoMask() {
   document.body.appendChild(badge)
 }
 
+function bootStep(pct, tip) {
+  const bar = $('bootBar')
+  if (bar) bar.style.width = pct + '%'
+  const t = $('bootTip')
+  if (t && tip) t.textContent = tip
+}
+
+function bootDone() {
+  const b = $('boot')
+  if (!b) return
+  bootStep(100, '就绪')
+  setTimeout(() => {
+    b.classList.add('is-done')
+    setTimeout(() => { try { b.remove() } catch (e) {} }, 720)
+  }, 60)
+}
+
 async function boot() {
   applyDemoMask()
+  bootStep(12, '读取统计')
   buildNav()
+  initRail()
   bindEvents()
-  await loadStats()
-  await initSky()
-  startLabelLoop()
+  try { bindCompanion() } catch (e) {}
+  try { syncTopTitle(currentView) } catch (e) {}
+  const statsReady = loadStats()
+  bootStep(48, '绘制记忆星图')
+  await Promise.all([statsReady, initSky()])
+  bootStep(88, '准备就绪')
+  switchView(location.hash.slice(1))
+  bootDone()
 
   // 周期刷新统计与最近
   setInterval(() => { try { loadStats() } catch (e) {} }, 30000)
@@ -3267,8 +3593,8 @@ async function boot() {
   })
 }
 
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', boot)
-} else {
-  boot()
+function startPanel() {
+  boot().catch(error => { bootDone(); toast('面板加载失败：' + error.message, 'err') })
 }
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startPanel)
+else startPanel()

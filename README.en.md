@@ -17,6 +17,11 @@ SQLite memory store · FTS5 Chinese retrieval · prompt injection · four-state 
 
 ---
 
+## Updates since v1.1.0
+
+Open **All features → 版本升级** on the machine running DSH Web. The updater uses Git to check stable tags in `ZeZhizhan/Fathom`. It verifies the selected commit and the file manifest, stops on local changes, and backs up replaced program files. Restart DSH Web after installation. Older versions need a manual first upgrade. Optional embedding services receive text for indexing and search when enabled.
+
+
 ## What it is
 
 A plugin for DeepSeek Harness (DSH). Once installed, the agent writes the parts of a conversation worth keeping into a local database, retrieves them when a related topic comes up, and injects them into the system prompt. It also maintains an emotional state and a daily rhythm — it gets tired, it sleeps, and it is groggy right after waking up. Everything is visible and editable in a 3D memory galaxy panel.

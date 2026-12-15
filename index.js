@@ -20,19 +20,22 @@
 //   ctx.get('tools').register(def) / ctx.systemPrompt.section({name,order,text}) / ctx.effect(fn, label)
 //   ctx.get('web').register({kind:'prefix', path, handler}) / ctx.on('session/event', …)
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync, statSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync, statSync, readdirSync } from 'node:fs'
 import { join, resolve, sep, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 // ESM 没有 __dirname——插件自身目录从 import.meta.url 推（读 panel/index.html 用）
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 import { openDb } from './lib/db.js'
+import { createUpdater, localUpdateRequest } from './lib/update.js'
 import { createMemoryStore } from './lib/memory.js'
 import { buildInjectBlock, RETRY_HINT } from './lib/retrieve.js'
 import { createSleepManager } from './lib/sleep.js'
 import { createConsolidator } from './lib/consolidate.js'
 import { renderMemoryValue } from './lib/render.js'
-import { dataDir as resolveDataDir, importMoodArchive, moodDataDir, dshHome } from './lib/pointer.js'
+import { extractUserText } from './lib/query.js'
+import { createEmbedder, EMBED_DEFAULTS, apiRootOf } from './lib/embed.js'
+import { dataDir as resolveDataDir, importMoodArchive, moodDataDir, dshHome, readCredentialRef } from './lib/pointer.js'
 import { apply as moodApply } from './vendor/mood/index.js'
 // mood 引擎的内存状态（它只写盘不回读，疲惫同步必须直接改这个）
 import * as MOOD_NS from './vendor/mood/index.js'
@@ -46,12 +49,37 @@ import { defineTool, defineToolSource } from './vendor/mood/dsh-tools.js'
 import * as PROC from './vendor/mood/procedures.js'
 import * as TASTE from './vendor/mood/taste.js'
 // 语音合成与发送（BreezeBlue TTS → base64 直发 QQ，不落盘）
-import { synthesize, breezeBalance, breezeModels, sendVoiceBase64, resolveSnowLuma, snowLumaHealth, createRateLimiter } from './lib/tts.js'
+import { synthesize, breezeBalance, breezeQuota, breezeModels, sendVoiceBase64, resolveSnowLuma, snowLumaHealth, createRateLimiter } from './lib/tts.js'
 
 /* ── 语音模型列表：从 API 地址拉取，失败回退内置 ──
    面板的「模型」下拉用 voiceModelOptions() 填充；GET /voice/models 可手动刷新。 */
 const VOICE_MODEL_FALLBACK = ['breeze-tts-2', 'breeze-tts-2-multilingual']
 let voiceModelList = []
+// 向量模型列表：从配置的 /embeddings 同源服务拉（OpenAI 兼容 GET /models）。
+// 用户自建远端服务时，下拉就来自他自己的 /models，不再只有百炼那几个。
+let embedModelList = []
+const EMBED_MODEL_FALLBACK = ['text-embedding-v4', 'text-embedding-v3', 'text-embedding-3-small', 'text-embedding-3-large', 'bge-m3', 'nomic-embed-text']
+function embedModelOptions(current) {
+  const cur = String(current || '').trim()
+  if (embedModelList.length) return embedModelList.includes(cur) || !cur ? embedModelList : [cur, ...embedModelList]
+  const list = cur ? [cur, ...EMBED_MODEL_FALLBACK.filter((m) => m !== cur)] : EMBED_MODEL_FALLBACK.slice()
+  return list
+}
+/** 今日语音用量：合成成功才计（字符数用于估算消耗） */
+const voiceUsage = { day: '', calls: 0, chars: 0, lastAt: 0 }
+function voiceUsageAdd(text) {
+  const d = new Date().toISOString().slice(0, 10)
+  if (voiceUsage.day !== d) { voiceUsage.day = d; voiceUsage.calls = 0; voiceUsage.chars = 0 }
+  voiceUsage.calls += 1
+  voiceUsage.chars += String(text || '').length
+  voiceUsage.lastAt = Date.now()
+}
+function voiceUsageView() {
+  const d = new Date().toISOString().slice(0, 10)
+  if (voiceUsage.day !== d) return { day: d, calls: 0, chars: 0, lastAt: 0 }
+  return { ...voiceUsage }
+}
+
 function voiceModelOptions() {
   return voiceModelList.length ? voiceModelList : VOICE_MODEL_FALLBACK
 }
@@ -92,6 +120,18 @@ const CFG_DEFAULTS = {
   sleepIdleMinutes: 240,       // 连续无消息多久进入 preparing
   sleepGraceMinutes: 10,       // preparing 宽限：期间来消息则取消入睡
   sleepTickSeconds: 30,        // sleeping 期间整理器步进间隔
+
+  // ── 向量检索（可选能力；关掉时行为与接入前**逐字一致**）──
+  //    接入后：bigram 关键词 + 向量语义混合打分，同义改写也能召回。
+  embedEnabled: false,             // 总开关。开启需要能用的 /embeddings 端点
+  embedBaseUrl: EMBED_DEFAULTS.baseUrl,
+  embedModel: EMBED_DEFAULTS.model,
+  embedDimensions: EMBED_DEFAULTS.dimensions,
+  embedApiKey: '',                 // 面板可填；留空则读环境变量 / DSH 凭据库
+  embedCredentialRef: 'ALI_API_KEY', // DSH 凭据库 refs 里的名字（同 provider 的 apiKeyEnv）
+  embedMinScore: 0.35,             // 语义模式注入门槛（独立于 recallMinScore，不影响纯 FTS）
+  embedTimeoutMs: 1500,            // prompt 组装阶段最多等查询向量多久
+  embedAutoSync: true,             // 后台自动给新记忆建向量
 }
 
 // mood 侧被排除的工具（PRD：时事不开发；主动开口由桥接负责）
@@ -106,6 +146,28 @@ export function apply(ctx, rawConfig) {
   }
 
   const cfg = { ...CFG_DEFAULTS, ...(rawConfig || {}) }
+
+  // 启动后异步拉一次向量模型列表（用户自建服务：下拉直接来自他自己的 /models）
+  Promise.resolve().then(async () => {
+    try {
+      const c0 = readCfg()
+      if (c0.embedEnabled !== true) return
+      const key = resolveEmbedKey(c0)
+      if (!key) return
+      const base = apiRootOf(c0.embedBaseUrl || EMBED_DEFAULTS.baseUrl)
+      if (!base) return
+      const ac = new AbortController()
+      const timer = setTimeout(() => ac.abort(), 8000)
+      try {
+        const res = await fetch(base + '/models', { headers: { authorization: 'Bearer ' + key }, signal: ac.signal })
+        if (!res.ok) return
+        const j = await res.json()
+        const raw = Array.isArray(j) ? j : (j.data || j.models || [])
+        const list = raw.map((x) => (typeof x === 'string' ? x : (x && (x.id || x.name)) || '')).filter(Boolean)
+        if (list.length) embedModelList = list
+      } finally { clearTimeout(timer) }
+    } catch { /* 拉不到就用兜底列表 */ }
+  })
 
   // 启动后异步拉一次语音模型列表（失败静默回退内置，不阻塞启动）
   Promise.resolve().then(async () => {
@@ -164,23 +226,56 @@ function loadSettingsFromDisk() {
   } catch (e) { log('读取设置失败（忽略）：', e?.message ?? e) }
 }
 
-/** 保存到磁盘（失败静默，不影响运行） */
-function saveSettingsToDisk() {
-  try {
-    if (!settingsFilePath) return
-    writeFileSync(settingsFilePath, JSON.stringify(runtimeCfgPatch, null, 2), 'utf8')
-  } catch (e) { log('保存设置失败（忽略）：', e?.message ?? e) }
+/** 持久化成功后才更新内存。写入失败时保留原文件并将错误返回面板。 */
+function saveSettingsToDisk(next) {
+  const temp = settingsFilePath + '.tmp'
+  writeFileSync(temp, JSON.stringify(next, null, 2), { encoding: 'utf8', mode: 0o600 })
+  renameSync(temp, settingsFilePath)
 }
-
-/** 面板改设置后调用：立即生效 + 落盘 */
 function applyRuntimeCfg(patch) {
-  if (patch && typeof patch === 'object') {
-    runtimeCfgPatch = Object.assign({}, runtimeCfgPatch, patch)
-    saveSettingsToDisk()
-  }
+  const next = { ...runtimeCfgPatch, ...patch }
+  saveSettingsToDisk(next)
+  runtimeCfgPatch = next
   return readCfg()
 }
   const log = (...a) => { try { console.log('', ...a) } catch { /* 不管 */ } }
+
+  const panelGroups = {
+    inject: ['inject','injectBudgetChars','recallK','recallMinScore','withProcedures','withTaste','withProfile'],
+    embed: ['embedEnabled','embedBaseUrl','embedModel','embedDimensions','embedApiKey','embedCredentialRef','embedMinScore'],
+    voice: ['voiceEnabled','voiceBaseUrl','voiceApiKey','voiceId','voiceModel','voiceLang','voiceBoost','voiceProxy','voiceMaxPerMin','voiceMaxPerHour'],
+    graph: ['graphAutoRotate','graphLabels','graphHalo'],
+  }
+  function panelValues(cur = readCfg()) {
+    return {
+      'inject.enabled': cur.inject === true,
+      'inject.budgetChars': cur.injectBudgetChars,
+      'inject.recallK': cur.recallK,
+      'inject.minScore': cur.recallMinScore,
+      'inject.withProcedures': cur.withProcedures === true,
+      'inject.withTaste': cur.withTaste === true,
+      'inject.withProfile': cur.withProfile === true,
+      'embed.enabled': cur.embedEnabled === true,
+      'embed.baseUrl': cur.embedBaseUrl || EMBED_DEFAULTS.baseUrl,
+      'embed.model': cur.embedModel || EMBED_DEFAULTS.model,
+      'embed.dimensions': cur.embedDimensions ?? EMBED_DEFAULTS.dimensions,
+      'embed.apiKey': cur.embedApiKey || '',
+      'embed.minScore': cur.embedMinScore ?? 0.35,
+      'voice.enabled': cur.voiceEnabled === true,
+      'voice.baseUrl': cur.voiceBaseUrl || 'https://api.breeze.blue',
+      'voice.apiKey': cur.voiceApiKey || '',
+      'voice.voiceId': cur.voiceId || '',
+      'voice.model': cur.voiceModel || 'breeze-tts-2',
+      'voice.lang': cur.voiceLang || 'zh',
+      'voice.boost': cur.voiceBoost !== false,
+      'voice.proxy': cur.voiceProxy || '',
+      'voice.maxPerMin': cur.voiceMaxPerMin ?? 2,
+      'voice.maxPerHour': cur.voiceMaxPerHour ?? 10,
+      'graph.autoRotate': cur.graphAutoRotate !== false,
+      'graph.labels': cur.graphLabels !== false,
+      'graph.halo': cur.graphHalo !== false,
+    }
+  }
 
   // ═══ 1. dsh-mind 自有核心（SQLite 统一记忆 + 睡眠） ═══
   const dataDir = resolveDataDir(cfg)
@@ -189,6 +284,181 @@ function applyRuntimeCfg(patch) {
   loadSettingsFromDisk()
   const db = openDb(join(dataDir, 'memory.db'))
   const store = createMemoryStore(db, { log })
+
+  /* ── 向量检索接线：密钥解析 / 客户端缓存 / 查询向量预取 / 后台回填 ──
+   * 三条硬约束：
+   *  ① 关闭、无 key、接口异常 → 一律返回 null，检索退回纯 bigram FTS
+   *  ② 密钥只从 settings / 环境变量 / DSH 凭据库读，**永不打印**
+   *  ③ 查询向量在 session/event 预取，prompt 组装最多等 embedTimeoutMs
+   */
+  const queryVecCache = new Map()   // hint -> { promise, vec, at }
+  let __embedder = null
+  let __embedderSig = ''
+
+  /** 密钥来源优先级：settings.embedApiKey → 环境变量 → DSH 凭据库 refs */
+  function resolveEmbedKey(c) {
+    const direct = String(c.embedApiKey || '').trim()
+    if (direct) return direct
+    for (const n of ['DSH_MIND_EMBED_KEY', 'OPENAI_API_KEY', 'ALI_API_KEY']) {
+      const v = process.env[n]
+      if (v && String(v).trim()) return String(v).trim()
+    }
+    const ref = String(c.embedCredentialRef || 'ALI_API_KEY').trim()
+    return ref ? readCredentialRef(ref) : ''
+  }
+
+  function getEmbedder(c) {
+    const baseUrl = String(c.embedBaseUrl || EMBED_DEFAULTS.baseUrl)
+    const model = String(c.embedModel || EMBED_DEFAULTS.model)
+    const dimensions = Number(c.embedDimensions) || EMBED_DEFAULTS.dimensions
+    const apiKey = resolveEmbedKey(c)
+    // 用签名缓存实例：面板换模型/地址/密钥即时生效，不用重启
+    const sig = JSON.stringify([baseUrl, model, dimensions, apiKey, c.embedTimeoutMs])
+    if (__embedder && sig === __embedderSig) return __embedder
+    queryVecCache.clear()
+    __embedder = createEmbedder({
+      baseUrl, apiKey, model, dimensions, log,
+      timeoutMs: Number(c.embedTimeoutMs) || 1200,
+    })
+    __embedderSig = sig
+    return __embedder
+  }
+
+  /** "慢速通道" embedder：给交互动作（测试连接 / 手动搜索 / 工具检索）用。
+   *  注入路径受 embedTimeoutMs（默认 1.5s）约束，但自建 4B 服务冷启动要 3s，
+   *  给用户点的按钮设同一个死线会一直误报"连接失败"。 */
+  function getSlowEmbedder(c) {
+    return createEmbedder({
+      baseUrl: String(c.embedBaseUrl || EMBED_DEFAULTS.baseUrl),
+      apiKey: resolveEmbedKey(c),
+      model: String(c.embedModel || EMBED_DEFAULTS.model),
+      dimensions: Number(c.embedDimensions) || EMBED_DEFAULTS.dimensions,
+      timeoutMs: Math.max(8000, Number(c.embedTimeoutMs) || 1500),
+      log,
+    })
+  }
+
+  /** 预取查询向量（session/event 调用，不阻塞任何东西） */
+  function prefetchQueryVec(rawText) {
+    try {
+      const c = readCfg()
+      // inject 关着就没必要花钱算向量（只有注入路径会用它）
+      if (c.embedEnabled !== true || c.inject !== true) return
+      const hint = String(rawText || '').trim()
+      if (!hint) return
+      const em = getEmbedder(c)
+      if (!em.enabled) return
+      if (queryVecCache.has(hint)) return
+      if (queryVecCache.size >= 64) queryVecCache.delete(queryVecCache.keys().next().value)
+      const entry = { promise: null, vec: null }
+      entry.promise = em.embedOne(hint)
+        .then((vec) => {
+          if (queryVecCache.get(hint) !== entry) return null
+          entry.vec = vec
+          return vec
+        })
+        .catch((err) => {
+          log('查询向量化失败（本轮走 FTS）：', err?.message ?? err)
+          if (queryVecCache.get(hint) === entry) queryVecCache.delete(hint)
+          return null
+        })
+      queryVecCache.set(hint, entry)
+    } catch { /* 预取永不抛 */ }
+  }
+
+  /** 同步 peek：text() 里只能读已算好的向量
+   *  ⚠️ 必须重新读开关：面板热关闭后缓存里还留着上一条向量，
+   *     不复核就会出现"关了还在用语义"（违反"关闭即逐字一致"的承诺）。 */
+  function peekQueryVec() {
+    try {
+      const c = readCfg()
+      if (c.embedEnabled !== true || c.inject !== true) {
+        if (queryVecCache.size) queryVecCache.clear()
+        return null
+      }
+      getEmbedder(c) // 配置变更时清掉旧空间的查询缓存
+      const en = queryVecCache.get(String(lastQueryHint || '').trim())
+      return en && en.vec ? en.vec : null
+    } catch { return null }
+  }
+
+  /** prompt 组装阶段等预取结果；超时/失败 → null（本轮保持 FTS） */
+  async function resolveQueryVec() {
+    const c = readCfg()
+    if (c.embedEnabled !== true || c.inject !== true) return null
+    const hint = String(lastQueryHint || '').trim()
+    if (!hint) return null
+    getEmbedder(c)
+    let entry = queryVecCache.get(hint)
+    if (!entry) { prefetchQueryVec(hint); entry = queryVecCache.get(hint) }
+    if (!entry) return null
+    if (entry.vec) return entry.vec
+    const waitMs = Math.max(200, Number(c.embedTimeoutMs) || 1200)
+    let timer
+    const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(null), waitMs) })
+    try { return await Promise.race([entry.promise, timeout]) } catch { return null }
+    finally { clearTimeout(timer) }
+  }
+
+  // 定时同步和面板回填共用一次在途请求，避免同一批记忆重复计费。
+  let syncTask = null
+  function syncVectors(options) {
+    if (!syncTask) syncTask = runVectorSync(options).finally(() => { syncTask = null })
+    return syncTask
+  }
+  async function runVectorSync({ limit = 32 } = {}) {
+    const c = readCfg()
+    if (c.embedEnabled !== true) return { ok: false, error: 'embedding 未启用' }
+    const em = getEmbedder(c)
+    if (!em.enabled) return { ok: false, error: '请先配置向量 API 地址和密钥' }
+    let pruned = 0
+    try { pruned = store.vecPrune() } catch {}
+    // 用"实际返回维度"而不是配置维度：部分 provider（Ollama/bge-m3）忽略 dimensions 参数，
+    // 若按配置比照，向量永远"待补"，每 60s 重算 16 条、慢性烧配额。
+    const effectiveDim = em.effectiveDimensions()
+    const rows = store.vecPending(limit, { model: em.model, dim: effectiveDim })
+    let embedded = 0
+    let error = ''
+    if (rows.length) {
+      try {
+        const vecs = await em.embed(rows.map((r) => r.text))
+        const current = readCfg()
+        if (current.embedEnabled !== true || getEmbedder(current) !== em) {
+          return { ok: false, error: '向量配置已变更，本批结果未写入' }
+        }
+        rows.forEach((r, i) => {
+          if (!vecs[i]) return
+          const memory = store.get(r.id)
+          if (!memory || memory.status !== 'active' || memory.text !== r.text ||
+              (memory.expires_at != null && memory.expires_at <= Date.now())) return
+          const ok = store.vecUpsert({ memoryId: r.id, model: em.model, dim: vecs[i].length, vec: vecs[i], text: r.text })
+          if (ok) embedded++
+          else error = error || '向量写库失败（memory_vecs）'
+        })
+      } catch (err) { error = String(err?.message ?? err).slice(0, 200) }
+    }
+    return { ok: !error, embedded, pruned, error, ...store.vecStats({ model: em.model, dim: em.effectiveDimensions() }) }
+  }
+
+  /** 工具/面板检索入口：开了向量就带上语义，没开就是原来的纯 FTS。
+   *  与注入路径共用同一套打分，保证"模型查到的"和"自动注入的"口径一致。 */
+  async function semanticSearch(query, { k = 5, minScore = 0.25, trackAccess = true } = {}) {
+    const c = readCfg()
+    let qv = null
+    if (c.embedEnabled === true) {
+      // 工具/面板检索不在注入死线上，给足时间（自建慢服务也能用）
+      const em = getSlowEmbedder(c)
+      if (em.enabled) {
+        try { qv = await em.embedOne(String(query || '')) } catch (e) { log('检索向量化失败（走 FTS）：', e?.message ?? e) }
+      }
+    }
+    const effMin = qv ? Math.min(Number(c.embedMinScore ?? 0.35), Number(minScore)) : Number(minScore)
+    return store.search(String(query || ''), {
+      k, minScore, trackAccess,
+      queryVec: qv, semMinScore: qv ? effMin : null,
+      vecModel: String(c.embedModel || EMBED_DEFAULTS.model),
+    })
+  }
 
   // mood 归档一次性导入（拷贝式；源文件零改动；幂等）
   if (cfg.importMoodArchive) {
@@ -301,11 +571,9 @@ function applyRuntimeCfg(patch) {
           lastActivityAt = Date.now()
           const type = event?.type
           if (type === 'user/message') {
-            const d = event?.data
-            const txt = typeof d === 'string' ? d
-              : typeof d?.text === 'string' ? d.text
-              : typeof d?.content === 'string' ? d.content : ''
-            setQueryHint(txt)
+            setQueryHint(extractUserText(event?.data))
+            // 顺手把这条提问向量化（异步、不阻塞）：prompt 组装阶段就不必干等
+            prefetchQueryVec(lastQueryHint)
             if (sleep.get().state === 'preparing') sleep.cancel()
           }
         } catch { /* 事件处理不许抛 */ }
@@ -567,6 +835,21 @@ function applyRuntimeCfg(patch) {
   }
   bindSystemPrompt()
 
+  /* ── 向量后台维护：启动 6s 后补一轮，之后每 60s 补新记忆 ──
+     只在小批量（16 条）内跑，失败静默（接口挂了不能影响陪聊）。 */
+  if (cfg.embedEnabled) {
+    try { const t = setTimeout(() => { syncVectors({ limit: 64 }).catch(() => {}) }, 6000); t.unref?.() } catch {}
+  }
+  try {
+    const t = setInterval(() => {
+      try {
+        const c = readCfg()
+        if (c.embedEnabled === true && c.embedAutoSync !== false) syncVectors({ limit: 16 }).catch(() => {})
+      } catch {}
+    }, 60000)
+    t.unref?.()
+  } catch {}
+
   /* ── 记忆工具的输出渲染 ────────────────────────────────────────────
    * ⚠️ 曾经 render 只吐 value.message（"检索到 5 条相关记忆"），
    *    于是模型拿着一个数字、正文一个字看不到 —— 检索结果等于没返回。
@@ -590,11 +873,11 @@ function applyRuntimeCfg(patch) {
         kind: { type: 'string', description: 'note 的记忆类型' },
         importance: { type: 'number', description: '0~1 重要程度' },
       },
-      execute(a = {}) {
+      async execute(a = {}) {
         switch (a.action) {
           case 'search': {
             const k = Math.max(1, Math.min(20, Number(a.k) || 5))
-            const hits = store.search(a.query || '', { k, minScore: 0.25 })
+            const hits = await semanticSearch(a.query || '', { k, minScore: 0.25 })
             return { ok: true, hits, hint: hits.length ? '' : RETRY_HINT, message: `检索到 ${hits.length} 条相关记忆` }
           }
           case 'note': {
@@ -738,7 +1021,12 @@ function applyRuntimeCfg(patch) {
       if (!existsSync(f)) return ''
       const s = JSON.parse(readFileSync(f, 'utf8'))
       const cur = typeof s.current === 'string' ? s.current : (s.current?.id ?? '')
-      return cur ? `现在是「${cur}」。情绪只影响语气，不影响判断。` : ''
+      if (!cur) return ''
+      // id 是英文（focused / tired …），注入要给人话：翻成中文名，并带上这条心情的说话方式
+      const fr = (MOOD_NS && MOOD_NS.MOODS && MOOD_NS.MOODS[cur]) || {}
+      const label = fr.label || cur
+      const hint = fr.hint ? '当前倾向：' + fr.hint : ''
+      return `现在是「${label}」。${hint}情绪只影响语气，不影响判断。`
     } catch { return '' }
   }
 
@@ -813,7 +1101,7 @@ function applyRuntimeCfg(patch) {
         'action=search 按关键词检索（' + RETRY_HINT + '）；' +
         'action=note 写入一条结构化记忆（kind：episode 事件/fact 事实/reflection 反思/skill 技能/lesson 道理；' +
         '只写以后用得上的，一条一句话，≤120 字；is_inference=1 表示推断）；' +
-        'action=get 看全文与来源；action=correct 用户纠正时用（旧记忆自动降权并记一条"用户纠正过我"）；' +
+        'action=get 看全文与来源；action=correct 用户纠正时用（提供新正文时旧版本归档，只反馈时降权）；' +
         'action=forget 三级遗忘；action=recent 最近写入。',
       parameters: {
         action: { type: 'string', enum: ['search', 'note', 'get', 'correct', 'forget', 'recent'] },
@@ -823,7 +1111,7 @@ function applyRuntimeCfg(patch) {
         entities: { type: 'array' }, is_inference: { type: 'boolean' },
         reason: { type: 'string' }, tier: { type: 'number' },
       },
-      execute(a = {}) {
+      async execute(a = {}) {
         switch (a.action) {
           case 'note': {
             const r = store.note({
@@ -834,7 +1122,7 @@ function applyRuntimeCfg(patch) {
           }
           case 'search': {
             const k = Math.max(1, Math.min(20, Number(a.k) || 5))
-            const hits = store.search(a.query || '', { k, minScore: 0.25 })
+            const hits = await semanticSearch(a.query || '', { k, minScore: 0.25 })
             return { ok: true, hits, hint: hits.length ? '' : RETRY_HINT, message: `检索到 ${hits.length} 条相关记忆` }
           }
           case 'get': {
@@ -882,7 +1170,7 @@ function applyRuntimeCfg(patch) {
         reason: { type: 'string', description: '你自己为什么想睡或想醒（一句话，会记录在案）' },
         mood: { type: 'string', description: '睡前的心情（可选，一句话）' },
       },
-      execute(a = {}) {
+      async execute(a = {}) {
         const action = a.action || 'state'
         const s = sleep.get()
 
@@ -1049,6 +1337,7 @@ function applyRuntimeCfg(patch) {
             proxy: c.voiceProxy,
             baseUrl: String(process.env.BREEZE_BASE_URL || c.voiceBaseUrl || 'https://api.breeze.blue'),
           })
+        voiceUsageAdd(text)
         } catch (e) {
           log('语音合成失败：' + (e?.message ?? e))
           return { ok: false, error: '合成失败：' + (e?.message ?? e) }
@@ -1075,6 +1364,72 @@ function applyRuntimeCfg(patch) {
   // ⚠️ 这里**不能**用 if (cfg.inject === true) 包住 —— 那样注册与否是启动时
   //    决定的，面板改开关必须重启才生效。现在 section 恒定注册，
   //    由 text() 每轮实时读配置；关闭时返回空串，宿主拿到空串自然不注入。
+  // 注入块拼装：text()（同步/FTS）与语义瀑布（异步/混合）共用同一实现，
+  // 保证两条路径产出格式完全一致，只换数据来源。
+  function buildInjectText(c, queryVec) {
+    // ⚠️ 只统计**我们自己**这一节的用量，不把 mood 的四节算进来。
+    //    mood（state/taste/sessions/procedures）合计 8000+ 字符，
+    //    它们有自己的渲染与裁剪，却被全部推进 budgetLedger —— 结果
+    //    remaining = max(200, 3000 - 8430) 恒等于 200，记忆永远进不来。
+    const ourUsed = budgetLedger
+      .filter((x) => x && x.name === 'dsh-mind/inject')
+      .reduce((s, x) => s + (x.chars || 0), 0)
+    const remaining = Math.max(400, c.injectBudgetChars - ourUsed)
+
+    // 语义模式的门槛与关键词模式分开：混了会同时破坏两边（FTS 分数与余弦分不同尺度）
+    const semantic = !!(queryVec && queryVec.length)
+    const effMin = semantic
+      ? Math.min(Number(c.embedMinScore ?? 0.35), Number(c.recallMinScore ?? 0.45))
+      : Number(c.recallMinScore ?? 0.45)
+
+    const hits = store.search(lastQueryHint || '', {
+      k: c.recallK,
+      minScore: Number(c.recallMinScore ?? 0.45),
+      queryVec: semantic ? queryVec : null,
+      semMinScore: semantic ? effMin : null,
+      vecModel: String(c.embedModel || EMBED_DEFAULTS.model),
+    })
+
+    // ── 两节可选内容：关闭时**不取数据、不传参** ──
+    const wantProc = c.withProcedures === true
+    const wantTaste = c.withTaste === true
+    const wantProfile = c.withProfile === true
+
+    let procedureHook = ''
+    let tasteLine = ''
+    let profileLine = ''
+
+    if (wantProc) { try { procedureHook = proceduresForInject() } catch { procedureHook = '' } }
+    if (wantTaste) { try { tasteLine = tasteForInject() } catch { tasteLine = '' } }
+    if (wantProfile) { try { profileLine = profileForInject(c) } catch { profileLine = '' } }
+
+    const blocks = Object.assign({}, c.blocks, {
+      procedures: wantProc,
+      taste: wantTaste,
+      profile: wantProfile,
+    })
+
+    return buildInjectBlock(
+      {
+        memoryHits: hits,
+        // ⚠️ 默认**不**在这里重复心情：原版 dsh-mood 的 `dsh-mood/state`（order 900）
+        //    已经注入了完整情绪段——当前心情中文名、混合态、各维分值、行为倾向(hint)、
+        //    内心语气(inner)、当前人设。我们这一行只有「现在是『专注』」，
+        //    信息更少，还可能和它的主导情绪说法打架（primaryLabel vs mixLabel）。
+        //    所以默认交给原版；确实需要插件侧那行时，把 config.blocks.mood 显式设 true。
+        moodLine: (c.blocks && c.blocks.mood === true) ? moodLine() : '',
+        procedureHook, tasteLine, profileLine,
+      },
+      {
+        injectBudgetChars: remaining,
+        recallK: c.recallK,
+        memoryMaxChars: c.memoryMaxChars,
+        recallMinScore: effMin,
+        blocks,
+      },
+    ).text
+  }
+
   ctx.effect(() => submitSection({
     name: 'dsh-mind/inject',
     order: 881,
@@ -1083,60 +1438,47 @@ function applyRuntimeCfg(patch) {
       try {
         const c = readCfg()                       // 实时读，支持面板热开关
         if (c.inject !== true) return ''          // 关闭 → 不产出内容
-
-        // ⚠️ 只统计**我们自己**这一节的用量，不把 mood 的四节算进来。
-        //    mood（state/taste/sessions/procedures）合计 8000+ 字符，
-        //    它们有自己的渲染与裁剪，却被全部推进 budgetLedger —— 结果
-        //    remaining = max(200, 3000 - 8430) 恒等于 200，记忆永远进不来。
-        //    实测注入块稳定 48 字符（标记+心情），一条记忆都没有。
-        const ourUsed = budgetLedger
-          .filter((x) => x && x.name === 'dsh-mind/inject')
-          .reduce((s, x) => s + (x.chars || 0), 0)
-        const remaining = Math.max(400, c.injectBudgetChars - ourUsed)
-
-        const hits = store.search(lastQueryHint || '', {
-          k: c.recallK,
-          minScore: c.recallMinScore,
-        })
-
-        // ── 两节可选内容：关闭时**不取数据、不传参** ──
-        const wantProc = c.withProcedures === true
-        const wantTaste = c.withTaste === true
-        const wantProfile = c.withProfile === true
-
-        let procedureHook = ''
-        let tasteLine = ''
-        let profileLine = ''
-
-        if (wantProc) {
-          try { procedureHook = proceduresForInject() } catch { procedureHook = '' }
-        }
-        if (wantTaste) {
-          try { tasteLine = tasteForInject() } catch { tasteLine = '' }
-        }
-        if (wantProfile) {
-          try { profileLine = profileForInject(c) } catch { profileLine = '' }
-        }
-
-        const blocks = Object.assign({}, c.blocks, {
-          procedures: wantProc,
-          taste: wantTaste,
-          profile: wantProfile,
-        })
-
-        return buildInjectBlock(
-          { memoryHits: hits, moodLine: moodLine(), procedureHook, tasteLine, profileLine },
-          {
-            injectBudgetChars: remaining,
-            recallK: c.recallK,
-            memoryMaxChars: c.memoryMaxChars,
-            recallMinScore: c.recallMinScore,
-            blocks,
-          },
-        ).text
+        // 同步路径只可能拿到"已经算好"的查询向量（session/event 预取）；
+        // 拿不到就走纯 FTS —— 与接入向量之前完全一致。
+        return buildInjectText(c, peekQueryVec())
       } catch (e) { log('注入块生成失败（降级为空）：', e?.message ?? e); return '' }
     },
   }), 'dsh-mind inject section')
+
+  /* ── 语义注入瀑布（system-prompt/assemble 是 async 的，这里才等得起 embedding）──
+   * 为什么不在 text() 里 await：宿主 assemble() 同步取 section.text，
+   *   返回 Promise 会被当成字符串拼进提示词（实测会渲染成 [object Promise]）。
+   * 为什么不等全部：next() 与向量化并行，只等 embedTimeoutMs 上限；
+   *   拿不到就保留 text() 已算的 FTS 结果 → 零回归。
+   */
+  if (ctxOn) {
+    try {
+      ctx.effect(() => ctxOn('system-prompt/assemble', async (assembly, context, next) => {
+        // ⚠️ 必须先接住 next() 的结果再等向量：等 1.5s 期间若 next() reject，
+        //    Node 26 默认 --unhandled-rejections=throw 会**直接崩掉宿主进程**。
+        //    （独立复核实测：进程 exit=1，调用方 try/catch 根本没机会跑）
+        const advanced = Promise.resolve().then(() => next())
+        const settled = advanced.then((v) => ({ ok: true, v }), (e) => ({ ok: false, e }))
+        let vec = null
+        try { vec = await resolveQueryVec() } catch { vec = null }
+        const got = await settled
+        if (!got.ok) throw got.e
+        const out = got.v
+        if (!vec) return out
+        try {
+          const c = readCfg()
+          if (c.inject !== true || vec !== peekQueryVec()) return out
+          const text = buildInjectText(c, vec)
+          const sections = Array.isArray(out?.sections) ? out.sections : null
+          if (!sections) return out
+          const sec = sections.find((s) => s && s.name === 'dsh-mind/inject')
+          if (sec) { sec.text = text; sec.interpolate = false }
+          else sections.push({ name: 'dsh-mind/inject', text, interpolate: false })
+        } catch (e) { log('语义注入失败（本轮保留 FTS 结果）：', e?.message ?? e) }
+        return out
+      }), 'dsh-mind semantic inject')
+    } catch (e) { log('语义注入瀑布注册失败（注入仍走 FTS）：', e?.message ?? e) }
+  }
 
   // （lastQueryHint/setQueryHint 已上移到第 1 节，会话事件在插件装配期就要用）
 
@@ -1240,6 +1582,7 @@ function syncFatigueToMood(fatigue) {
   }
 }
 
+  const updater = createUpdater(__dirname)
   function registerPanel(web) {
     if (!web || typeof web.register !== 'function') return false
     ctx.effect(() => web.register({
@@ -1256,30 +1599,234 @@ function syncFatigueToMood(fatigue) {
           if (req.method === 'POST' && String(req.headers['x-dsh-mind'] || '') !== '1') {
             return send({ ok: false, error: '缺少 x-dsh-mind 头（跨站写保护）' }, 403)
           }
+          if (p === '/update/status' && req.method === 'GET') {
+            const state = updater.status()
+            const local = localUpdateRequest(req)
+            if (!local) state.lastInstall = null
+            return send({ok:true, local, ...state})
+          }
+          if (req.method === 'POST' && (p === '/update/check' || p === '/update/install')) {
+            if (!localUpdateRequest(req)) return send({ok:false,error:'请在运行 DSH Web 的电脑上通过 localhost 或 127.0.0.1 更新。'},403)
+            return readBody(req, async body => {
+              try {
+                const state = await updater.action(p === '/update/check' ? 'check' : 'install', body)
+                send({ok:true,local:true,...state})
+              } catch (err) { send({ok:false,error:String(err.message).slice(0,350)},409) }
+            })
+          }
+          // ── 注入自检：看清「这一轮到底会注入什么」──
+          //    只回只读摘要（长度 + 分数），不回正文，避免把记忆内容暴露在 URL 上
+          if (req.method === 'GET' && p === '/inject-preview') {
+            const c = readCfg()
+            const hint = lastQueryHint || ''
+            const qv = peekQueryVec()
+            const semanticNow = !!(qv && qv.length)
+            const effMin = semanticNow
+              ? Math.min(Number(c.embedMinScore ?? 0.35), Number(c.recallMinScore ?? 0.45))
+              : Number(c.recallMinScore ?? 0.45)
+            let hits = []
+            try {
+              hits = store.search(hint, {
+                k: c.recallK, minScore: Number(c.recallMinScore ?? 0.45), trackAccess: false,
+                queryVec: semanticNow ? qv : null,
+                semMinScore: semanticNow ? effMin : null,
+                vecModel: String(c.embedModel || EMBED_DEFAULTS.model),
+              }) || []
+            } catch (e) { hits = [] }
+            const mood = (() => { try { return moodLine() } catch { return '' } })()
+            return send({
+              ok: true,
+              enabled: c.inject === true,
+              settings: {
+                budget: c.injectBudgetChars,
+                k: c.recallK,
+                minScore: c.recallMinScore,
+                withProfile: c.withProfile === true,
+                withTaste: c.withTaste === true,
+                withProcedures: c.withProcedures === true,
+              },
+              // 检索提示就是「上一条用户原话」——为空说明会话事件没解析到文本
+              hintLength: hint.length,
+              hintPreview: hint.slice(0, 40),
+              // 这一轮实际用的是语义融合还是纯关键词（决定命中分数怎么读）
+              semantic: semanticNow,
+              effectiveMinScore: effMin,
+              mood,
+              hitCount: hits.length,
+              hits: hits.slice(0, 5).map((h) => ({
+                score: Math.round((h.score || 0) * 1000) / 1000,
+                kind: h.kind,
+                chars: (h.text || '').length,
+                why: h.why || null,
+              })),
+              ledger: budgetLedger.map((x) => x && ({ name: x.name, chars: x.chars })),
+            })
+          }
+
+          // ── 向量检索：连接状态 / 拉模型（对齐语音页的交互）──
+          if (req.method === 'GET' && p === '/embed/health') {
+            const c = readCfg()
+            const em = getEmbedder(c)
+            const slow = getSlowEmbedder(c)
+            let reachable = false
+            let latencyMs = 0
+            let dims = 0
+            let probeError = ''
+            if (c.embedEnabled !== true) {
+              probeError = '向量检索已关闭，未自动请求服务'
+            } else if (slow.enabled) {
+              const t0 = Date.now()
+              try {
+                const v = await slow.embedOne('连通性测试：今天天气不错')
+                reachable = !!v && v.length > 0
+                dims = v ? v.length : 0
+              } catch (e) { probeError = String(e?.message ?? e).slice(0, 220) }
+              latencyMs = Date.now() - t0
+            } else {
+              probeError = '请先配置向量 API 地址和密钥'
+            }
+            return send({
+              ok: true,
+              enabled: c.embedEnabled === true,
+              reachable,
+              latencyMs,
+              dimensions: dims || null,
+              configuredDimensions: slow.dimensions,
+              error: probeError,
+              model: em.model,
+              baseUrl: em.apiRoot(),
+              configuredBaseUrl: c.embedBaseUrl || EMBED_DEFAULTS.baseUrl,
+              keyPresent: !!em.enabled,
+              keySource: (() => {
+                if (String(c.embedApiKey || '').trim()) return 'settings'
+                for (const n of ['DSH_MIND_EMBED_KEY', 'OPENAI_API_KEY', 'ALI_API_KEY']) if (process.env[n]) return 'env:' + n
+                const ref = String(c.embedCredentialRef || 'ALI_API_KEY').trim()
+                return readCredentialRef(ref) ? 'credentials' : 'none'
+              })(),
+              autoSync: c.embedAutoSync !== false,
+              index: store.vecStats({ model: em.model, dim: dims || em.effectiveDimensions() }),
+              route: '/embed/health',
+            })
+          }
+          if (req.method === 'GET' && p === '/embed/models') {
+            const c = readCfg()
+            // 用户可能直接粘了完整端点（…/v1/embeddings），统一归一成 API 根再拼 /models
+            const baseUrl = apiRootOf(url.searchParams.get('baseUrl') || c.embedBaseUrl || EMBED_DEFAULTS.baseUrl)
+            const apiKey = String(url.searchParams.get('apiKey') || '').trim() || resolveEmbedKey(c)
+            let models = []
+            let error = ''
+            let source = 'fallback'
+            if (!baseUrl || !apiKey) error = '缺少 API 地址或密钥'
+            else {
+              try {
+                const ac = new AbortController()
+                const timer = setTimeout(() => ac.abort(), 10000)
+                try {
+                  const res = await fetch(baseUrl + '/models', {
+                    headers: { authorization: 'Bearer ' + apiKey },
+                    signal: ac.signal,
+                  })
+                  const text = await res.text()
+                  if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + text.slice(0, 140))
+                  const j = JSON.parse(text)
+                  const raw = Array.isArray(j) ? j : (j.data || j.models || [])
+                  models = raw
+                    .map((x) => (typeof x === 'string' ? x : (x && (x.id || x.name)) || ''))
+                    .filter(Boolean)
+                    .slice(0, 200)
+                  if (!models.length) throw new Error('返回体里没有模型 id')
+                  source = 'api'
+                  embedModelList = models
+                } finally { clearTimeout(timer) }
+              } catch (e) { error = String(e?.message ?? e).slice(0, 220) }
+            }
+            let list = models.length ? models.slice() : embedModelOptions(c.embedModel)
+            // 服务端 /models 未必包含 embedding 模型（百炼这类聚合端点返回的是对话模型），
+            // 把用户当前配置的模型补进选项，免得下拉里"看不见自己正在用的那个"。
+            const curModel = String(c.embedModel || '').trim()
+            if (curModel && !list.includes(curModel)) list.unshift(curModel)
+            return send({ ok: source === 'api', source, models: list, error, baseUrl, keyPresent: !!apiKey, count: list.length })
+          }
+
+          // ── 向量检索：状态 / 回填 / 自检 / 试搜 ──
+          if (req.method === 'GET' && p === '/embed/status') {
+            const c = readCfg()
+            const em = getEmbedder(c)
+            const st = store.vecStats({ model: em.model, dim: em.effectiveDimensions() })
+            const es = em.stats()
+            return send({
+              ok: true,
+              enabled: c.embedEnabled === true,
+              keyPresent: !!resolveEmbedKey(c),
+              keySource: String(c.embedApiKey || '').trim() ? 'settings'
+                : (process.env.DSH_MIND_EMBED_KEY ? 'env:DSH_MIND_EMBED_KEY'
+                  : process.env.OPENAI_API_KEY ? 'env:OPENAI_API_KEY'
+                    : process.env.ALI_API_KEY ? 'env:ALI_API_KEY'
+                      : (readCredentialRef(String(c.embedCredentialRef || 'ALI_API_KEY').trim()) ? 'credentials:' + String(c.embedCredentialRef || 'ALI_API_KEY') : 'none')),
+              baseUrl: c.embedBaseUrl || EMBED_DEFAULTS.baseUrl,
+              model: c.embedModel || EMBED_DEFAULTS.model,
+              dimensions: c.embedDimensions ?? EMBED_DEFAULTS.dimensions,
+              minScore: c.embedMinScore ?? 0.35,
+              autoSync: c.embedAutoSync !== false,
+              index: st,
+              client: { calls: es.calls, texts: es.texts, errors: es.errors, lastMs: es.lastMs, lastError: es.lastError },
+              cache: queryVecCache.size,
+            })
+          }
+          if (req.method === 'POST' && p === '/embed/sync') {
+            return readBody(req, async (b) => {
+              try {
+                const r = await syncVectors({ limit: Math.min(256, Number(b?.limit) || 64) })
+                return send(r)
+              } catch (e) { return send({ ok: false, error: String(e?.message ?? e) }, 500) }
+            })
+          }
+          if (req.method === 'POST' && p === '/embed/test') {
+            return readBody(req, async (b) => {
+              const c = readCfg()
+              // 允许面板用"还没保存"的地址/Key 试连（与语音页的手动拉模型一致）
+              const overrideBase = String(b?.baseUrl || '').trim()
+              const overrideKey = String(b?.apiKey || '').trim()
+              const em = (overrideBase || overrideKey)
+                ? createEmbedder({
+                    baseUrl: overrideBase || c.embedBaseUrl || EMBED_DEFAULTS.baseUrl,
+                    apiKey: overrideKey || resolveEmbedKey(c),
+                    model: String(b?.model || c.embedModel || EMBED_DEFAULTS.model),
+                    dimensions: Number(c.embedDimensions) || EMBED_DEFAULTS.dimensions,
+                    timeoutMs: 10000,
+                    log,
+                  })
+                : getEmbedder(c)
+              if (!em.enabled) return send({ ok: false, error: '缺少 API Key（在「API Key」里填，或设环境变量 DSH_MIND_EMBED_KEY）' }, 400)
+              const t0 = Date.now()
+              try {
+                const v = await em.embedOne(String(b?.text || '向量接口自检：今天天气不错'))
+                return send({ ok: true, dimensions: v.length, ms: Date.now() - t0, preview: Array.from(v.slice(0, 4)).map((x) => Number(x.toFixed(4))), model: em.model })
+              } catch (e) { return send({ ok: false, error: String(e?.message ?? e).slice(0, 300), ms: Date.now() - t0 }, 502) }
+            })
+          }
+          if (req.method === 'GET' && p === '/embed/search') {
+            const c = readCfg()
+            const q = url.searchParams.get('q') || ''
+            const k = Math.min(20, Number(url.searchParams.get('k')) || 5)
+            const em = getSlowEmbedder(c)
+            let qv = null
+            let err = ''
+            if (c.embedEnabled === true && em.enabled && q.trim()) { try { qv = await em.embedOne(q) } catch (e) { err = String(e?.message ?? e).slice(0, 200) } }
+            const effMin = qv ? Math.min(Number(c.embedMinScore ?? 0.35), Number(c.recallMinScore ?? 0.45)) : Number(c.recallMinScore ?? 0.45)
+            const hits = store.search(q, { k, minScore: Number(c.recallMinScore ?? 0.45), trackAccess: false, queryVec: qv, semMinScore: qv ? effMin : null, vecModel: String(c.embedModel || EMBED_DEFAULTS.model) })
+            return send({
+              ok: true, q, semantic: !!qv, effectiveMinScore: effMin, error: err,
+              hits: hits.map((h) => ({ id: h.id, kind: h.kind, score: h.score, why: h.why, text: h.text })),
+            })
+          }
+
           // ── 设置（最小实现：只暴露可热改项，供面板开关使用）──
       if (req.method === 'GET' && p === '/settings') {
         const cur = readCfg()
         return send({
           ok: true,
-          values: {
-            'inject.enabled': cur.inject === true,
-            'inject.budgetChars': cur.injectBudgetChars,
-            'inject.recallK': cur.recallK,
-            'inject.minScore': cur.recallMinScore,
-            'inject.withProcedures': cur.withProcedures === true,
-            'inject.withTaste': cur.withTaste === true,
-            'inject.withProfile': cur.withProfile === true,
-            'voice.enabled': cur.voiceEnabled === true,
-            'voice.model': cur.voiceModel || 'breeze-tts-2',
-            'voice.lang': cur.voiceLang || 'zh',
-            'voice.boost': cur.voiceBoost !== false,
-            'voice.proxy': cur.voiceProxy || '',
-            'voice.maxPerMin': cur.voiceMaxPerMin ?? 2,
-            'voice.maxPerHour': cur.voiceMaxPerHour ?? 10,
-            'graph.autoRotate': cur.graphAutoRotate !== false,
-            'graph.labels': cur.graphLabels !== false,
-            'graph.halo': cur.graphHalo !== false,
-          },
+          values: panelValues(cur),
           schema: {
           inject: {
             label: '提示词注入',
@@ -1294,12 +1841,28 @@ function syncFatigueToMood(fatigue) {
               'withProfile': { type: 'bool', def: false, label: '注入记忆摘要', desc: '把偏好类记忆摘要注入提示词。关闭时不生成、不传参' },
             },
           },
+          embed: {
+            label: '向量检索',
+            desc: '把「关键词命中」升级成「语义相近也能召回」：每条记忆和每次提问各自算一个向量，按余弦相似度混合打分。关掉时行为与未接入前完全一致。向量保存在本地。启用后，记忆正文与查询会发送到下方配置的服务。',
+            statusCard: 'embed',   // 面板渲染连接状态卡（测试连接 / 获取模型 / 回填）
+            fields: {
+              'enabled': { type: 'bool', def: false, label: '启用向量检索', desc: '总开关。开启前建议先在「状态」里跑一次回填，让历史记忆都有向量' },
+              'baseUrl': { type: 'text', def: EMBED_DEFAULTS.baseUrl, label: 'API 地址', desc: 'OpenAI 兼容服务根地址，如 https://你的域名/v1；直接粘 …/v1/embeddings 也可以（会自动去掉尾巴）' },
+              'model': { type: 'enum', def: cur.embedModel || EMBED_DEFAULTS.model, options: embedModelOptions(cur.embedModel), fetchOptions: true, label: '模型', desc: '下拉来自你这个地址的 GET /models（自建服务也能拉）；点右侧「获取模型」刷新' },
+              'dimensions': { type: 'num', def: EMBED_DEFAULTS.dimensions, min: 64, max: 3072, step: 64, label: '向量维度', desc: '512 够中文短句且省内存；换维度后旧向量需重新回填' },
+              'apiKey': { type: 'text', def: '', label: 'API Key', desc: '自建服务就填你自己的 Key；留空则读环境变量 DSH_MIND_EMBED_KEY / OPENAI_API_KEY / ALI_API_KEY' },
+              'minScore': { type: 'num', def: 0.35, min: 0, max: 1, step: 0.05, label: '语义注入门槛', desc: '语义模式下低于这个分不注入。与上面「最低相关分」互不影响' },
+            },
+          },
           voice: {
             label: '语音',
-            desc: '让 AI 用自己的声音说话：BreezeBlue 合成后直发 QQ 语音条，不经过 qq-bridge、不落盘。',
+            desc: '让 AI 用自己的声音说话：调 TTS API 合成后直发 QQ 语音条，不经过 qq-bridge、不落盘。API 地址、Key、音色都可以在下面换，不绑定某个平台。',
             fields: {
-              'enabled': { type: 'bool', def: false, label: '启用语音', desc: '总开关。关闭时 AI 不能发语音。密钥与音色用环境变量配置，不进面板' },
-              'model': { type: 'enum', def: 'breeze-tts-2', label: '模型', options: voiceModelOptions(), desc: '列表从 API 地址实时拉取；拉取失败时用内置兜底' },
+              'enabled': { type: 'bool', def: false, label: '启用语音', desc: '总开关。关闭时 AI 不能发语音' },
+              'baseUrl': { type: 'text', def: 'https://api.breeze.blue', label: 'API 地址', desc: 'TTS 服务根地址（ElevenLabs / OpenAI 兼容）。改这里，「模型」就从新地址拉' },
+              'apiKey': { type: 'text', def: '', label: 'API Key', desc: '留空则读环境变量 BREEZE_API_KEY；面板填写会存进 settings.json' },
+              'voiceId': { type: 'text', def: '', label: '音色 / Voice ID', desc: '克隆音色 ID（voc_xxx）。留空则读环境变量 BREEZE_VOICE_ID' },
+              'model': { type: 'enum', def: 'breeze-tts-2', label: '模型', options: voiceModelOptions(), desc: '进入语音页时自动向上面的 API 地址拉取；拉不到用内置兜底' },
               'lang': { type: 'enum', def: 'zh', label: '语言', options: ['zh', 'en'] },
               'boost': { type: 'bool', def: true, label: '贴近原声', desc: 'use_speaker_boost：提高与参考原声的相似度。关掉会明显"气声多"' },
               'proxy': { type: 'text', def: 'http://127.0.0.1:7890', label: 'HTTP 代理', desc: 'Node 不读系统代理，连 api.breeze.blue 必须显式配置；留空则直连' },
@@ -1317,7 +1880,7 @@ function syncFatigueToMood(fatigue) {
             },
           },
         },
-          file: '',
+          file: 'settings.json', loadedFrom: existsSync(settingsFilePath) ? 'file' : 'defaults',
         })
       }
 
@@ -1335,7 +1898,17 @@ function syncFatigueToMood(fatigue) {
               else if (k === 'inject.withProcedures') { patch.withProcedures = v === true; applied.push(k) }
               else if (k === 'inject.withTaste') { patch.withTaste = v === true; applied.push(k) }
               else if (k === 'inject.withProfile') { patch.withProfile = v === true; applied.push(k) }
+              else if (k === 'embed.enabled') { patch.embedEnabled = v === true; applied.push(k) }
+              else if (k === 'embed.baseUrl') { patch.embedBaseUrl = String(v || '').trim() || EMBED_DEFAULTS.baseUrl; applied.push(k) }
+              else if (k === 'embed.model') { patch.embedModel = String(v || '').trim() || EMBED_DEFAULTS.model; applied.push(k) }
+              else if (k === 'embed.dimensions') { patch.embedDimensions = Math.max(64, Number(v) || EMBED_DEFAULTS.dimensions); applied.push(k) }
+              else if (k === 'embed.apiKey') { patch.embedApiKey = String(v || '').trim(); applied.push(k) }
+              else if (k === 'embed.credentialRef') { patch.embedCredentialRef = String(v || '').trim() || 'ALI_API_KEY'; applied.push(k) }
+              else if (k === 'embed.minScore') { patch.embedMinScore = Math.min(1, Math.max(0, Number(v))); applied.push(k) }
               else if (k === 'voice.enabled') { patch.voiceEnabled = v === true; applied.push(k) }
+              else if (k === 'voice.baseUrl') { patch.voiceBaseUrl = String(v || '').trim() || 'https://api.breeze.blue'; applied.push(k) }
+              else if (k === 'voice.apiKey') { patch.voiceApiKey = String(v || '').trim(); applied.push(k) }
+              else if (k === 'voice.voiceId') { patch.voiceId = String(v || '').trim(); applied.push(k) }
               else if (k === 'voice.model') { patch.voiceModel = String(v || 'breeze-tts-2'); applied.push(k) }
               else if (k === 'voice.lang') { patch.voiceLang = String(v || 'zh'); applied.push(k) }
               else if (k === 'voice.boost') { patch.voiceBoost = v === true; applied.push(k) }
@@ -1349,30 +1922,22 @@ function syncFatigueToMood(fatigue) {
             if (!applied.length) return send({ ok: false, error: '没有可应用的字段' }, 400)
             applyRuntimeCfg(patch)
             log('设置已应用：' + applied.join(', '))
-            return send({ ok: true, applied, values: {
-              'inject.enabled': readCfg().inject === true,
-              'inject.withProcedures': readCfg().withProcedures === true,
-              'inject.withTaste': readCfg().withTaste === true,
-              'voice.enabled': readCfg().voiceEnabled === true,
-              'voice.model': readCfg().voiceModel || 'breeze-tts-2',
-              'inject.withProfile': readCfg().withProfile === true,
-            } })
+            return send({ ok: true, applied, values: panelValues() })
           } catch (e) { return send({ ok: false, error: e?.message ?? String(e) }, 500) }
         })
       }
 
-      // 恢复默认（只支持 inject 组）
+      // 仅删除面板对应组的覆盖值。未暴露给面板的配置也要保留。
       if (req.method === 'POST' && p === '/settings/reset') {
         return readBody(req, (b) => {
           try {
-            const group = b && b.group
-            if (group === 'inject' || !group) {
-              runtimeCfgPatch = {}
-              saveSettingsToDisk()
-              log('设置已恢复默认（inject 组）')
-              return send({ ok: true })
-            }
-            return send({ ok: false, error: '该组不支持重置' }, 400)
+            const group = b?.group
+            if (group != null && !Object.hasOwn(panelGroups, group)) return send({ ok: false, error: '未知设置分组' }, 400)
+            const next = { ...runtimeCfgPatch }
+            for (const key of group == null ? Object.values(panelGroups).flat() : panelGroups[group]) delete next[key]
+            saveSettingsToDisk(next)
+            runtimeCfgPatch = next
+            return send({ ok: true, values: panelValues() })
           } catch (e) { return send({ ok: false, error: e?.message ?? String(e) }, 500) }
         })
       }
@@ -1387,8 +1952,9 @@ function syncFatigueToMood(fatigue) {
           breeze: {
             enabled: c.voiceEnabled === true,
             configured: !!(String(process.env.BREEZE_API_KEY || c.voiceApiKey || '').trim()),
-            baseUrl: c.voiceBaseUrl || 'https://api.breeze.blue',
-            voiceId: Boolean(process.env.BREEZE_VOICE_ID || c.voiceId),
+            baseUrl: String(process.env.BREEZE_BASE_URL || c.voiceBaseUrl || 'https://api.breeze.blue'),
+            voiceId: String(process.env.BREEZE_VOICE_ID || c.voiceId || ''),
+            voiceIdSet: Boolean(process.env.BREEZE_VOICE_ID || c.voiceId),
             model: c.voiceModel || 'breeze-tts-2',
             lang: c.voiceLang || 'zh',
             boost: c.voiceBoost !== false,
@@ -1397,14 +1963,17 @@ function syncFatigueToMood(fatigue) {
           snowluma: h,
           target: sl.ownerQQ || 0,
           rate: voiceRateUsage(),
+          usage: voiceUsageView(),
         })
       }
 
       // 从 API 地址拉模型列表（面板下拉的数据源；拉不到就回退内置两种）
       if (req.method === 'GET' && p === '/voice/models') {
         const c = readCfg()
-        const apiKey = String(process.env.BREEZE_API_KEY || c.voiceApiKey || '').trim()
-        const baseUrl = String(process.env.BREEZE_BASE_URL || c.voiceBaseUrl || 'https://api.breeze.blue')
+        let qs = null
+        try { qs = new URL(req.url, 'http://localhost').searchParams } catch { /* 没 query 也照常走配置 */ }
+        const apiKey = String((qs && qs.get('apiKey')) || process.env.BREEZE_API_KEY || c.voiceApiKey || '').trim()
+        const baseUrl = String((qs && qs.get('baseUrl')) || process.env.BREEZE_BASE_URL || c.voiceBaseUrl || 'https://api.breeze.blue')
         const list = await breezeModels({ apiKey, baseUrl, proxy: c.voiceProxy || null })
         if (list.length) voiceModelList = list
         return send({ ok: true, source: list.length ? 'api' : 'fallback', baseUrl, models: voiceModelOptions() })
@@ -1430,6 +1999,7 @@ function syncFatigueToMood(fatigue) {
               proxy: c.voiceProxy,
               baseUrl: String(process.env.BREEZE_BASE_URL || c.voiceBaseUrl || 'https://api.breeze.blue'),
             })
+        voiceUsageAdd(text)
             return send({
               ok: true,
               bytes: audio.buffer.length,
@@ -1467,6 +2037,7 @@ function syncFatigueToMood(fatigue) {
               proxy: c.voiceProxy,
               baseUrl: String(process.env.BREEZE_BASE_URL || c.voiceBaseUrl || 'https://api.breeze.blue'),
             })
+        voiceUsageAdd(text)
             const r = await sendVoiceBase64(sl, to, audio.buffer)
             return send({ ok: true, to, bytes: audio.buffer.length, messageId: r.messageId, text })
           } catch (e) {
@@ -1475,16 +2046,20 @@ function syncFatigueToMood(fatigue) {
         })
       }
 
-      // 账户余额
+      // 账户余额（不同服务商接口不同，挨个试；不支持时面板显示"未提供接口"）
       if (req.method === 'GET' && p === '/voice/balance') {
         try {
           const c = readCfg()
           const apiKey = String(process.env.BREEZE_API_KEY || c.voiceApiKey || '').trim()
           if (!apiKey) return send({ ok: false, error: '未配置 API key' }, 400)
-          const b = await breezeBalance({ apiKey, proxy: c.voiceProxy, baseUrl: c.voiceBaseUrl })
-          return send({ ok: true, balance: b })
+          const q = await breezeQuota({
+            apiKey,
+            proxy: c.voiceProxy || null,
+            baseUrl: String(process.env.BREEZE_BASE_URL || c.voiceBaseUrl || 'https://api.breeze.blue'),
+          })
+          return send({ ok: true, ...q })
         } catch (e) {
-          return send({ ok: false, error: (e?.message ?? String(e)).slice(0, 200) }, 500)
+          return send({ ok: false, error: (e?.message || e?.code || String(e)).slice(0, 200) }, 500)
         }
       }
 
@@ -1510,12 +2085,28 @@ function syncFatigueToMood(fatigue) {
                   enabled: c.inject === true,
                   budget: c.injectBudgetChars,
                   k: c.recallK,
+                  minScore: c.recallMinScore,
                   withProcedures: c.withProcedures === true,
                   withTaste: c.withTaste === true,
                   withProfile: c.withProfile === true,
                 }
               })(),
               stats: store.stats(), mood: moodLine(),
+              embed: (() => {
+                const c = readCfg()
+                try {
+                  const em = getEmbedder(c)
+                  return {
+                    enabled: c.embedEnabled === true,
+                    model: c.embedModel || EMBED_DEFAULTS.model,
+                    dimensions: c.embedDimensions ?? EMBED_DEFAULTS.dimensions,
+                    keyPresent: !!resolveEmbedKey(c),
+                    ...store.vecStats({ model: em.model, dim: em.effectiveDimensions() }),
+                    errors: em.stats().errors,
+                    lastError: em.stats().lastError,
+                  }
+                } catch (e) { return { enabled: c.embedEnabled === true, error: String(e?.message ?? e) } }
+              })(),
               // 角色名：面板品牌位/标题用。以前根本没返回 → 品牌一直停在「·」
               role: roleInfo(),
               // budgetLedger 是"每个 prompt 节最近一次渲染的字数"，同名节会被反复覆盖写入；
@@ -1697,6 +2288,10 @@ function syncFatigueToMood(fatigue) {
               }),
             })
           }
+          if (req.method === 'GET' && p === '/memory/list') {
+            const { q, kind, sort, offset, limit } = Object.fromEntries(url.searchParams)
+            return send({ ok: true, ...store.list({ q, kind, sort, offset, limit }) })
+          }
           if (req.method === 'GET' && p === '/recent') return send({ ok: true, items: store.recent(50) })
           if (req.method === 'GET' && p === '/audit') return send({ ok: true, items: store.auditList(80) })
           // ── 星图时间轴元信息 ──
@@ -1737,7 +2332,8 @@ function syncFatigueToMood(fatigue) {
           }
           if (req.method === 'GET' && p === '/query') {
             const q = url.searchParams.get('q') || ''
-            return send({ ok: true, q, hits: q ? store.search(q, { k: 8, minScore: 0.15 }) : [] })
+            const hits = q ? await semanticSearch(q, { k: 8, minScore: 0.15, trackAccess: false }) : []
+            return send({ ok: true, q, semantic: hits.some((h) => (h.why?.semantic ?? 0) > 0), hits })
           }
           if (req.method === 'POST' && p === '/memory/correct') {
             return readBody(req, (b) => send({ ok: true, ...store.correct(b.id, { newText: b.text, reason: b.reason, actor: 'panel' }) }))

@@ -1,0 +1,17 @@
+node_modules/
+*.db*
+*.sqlite*
+*.log
+*.bak*
+*.tmp
+.env*
+.credentials*
+settings.json
+identity.json
+state.json
+config.json
+paths.cmd
+backup/
+.fathom-backup-*/
+_tts_out/
+.tieba-analysis/

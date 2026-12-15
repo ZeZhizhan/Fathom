@@ -93,13 +93,26 @@ test('apply 开启注入后：mood 各节 + dsh-mind/inject 并存，news 节被
   assert.ok(!names.includes('dsh-mood/news'), 'news 节必须被排除（PRD）')
   const injectSection = registered.sections.find((s) => s.name === 'dsh-mind/inject')
 
-  // moodLine() 读 $DSH_HOME/dsh-mood.json —— 夹具里没有就返回空串，
-  // 注入块里自然不会有【心情】。所以先造一份最小状态文件。
+  // moodLine() 读 $DSH_HOME/dsh-mood.json —— 夹具里没有就返回空串。
   const moodFile = path.join(HOME, 'dsh-mood.json')
   fs.writeFileSync(moodFile, JSON.stringify({ current: 'calm', values: { calm: 60 } }))
 
+  // 默认**不**重复心情：原版 dsh-mood/state（order 900）已经注入了完整情绪段
+  // （心情名 / 混合态 / 分值 / 行为倾向 / 内心语气 / 人设），
+  // 插件这行只有一句「现在是『专注』」，信息更少还可能打架。
   const text = injectSection.text()
-  assert.ok(text.includes('【心情】'), '心情行应注入（已提供 mood 状态文件）')
+  assert.ok(!text.includes('【心情】'), '默认不应重复注入心情（交给 dsh-mood/state）')
+})
+
+// 显式把 blocks.mood 设 true 时，插件侧那一行才回来（给不用 mood 的人留的口子）
+test('注入：blocks.mood=true 时才注入插件侧心情行', () => {
+  const { ctx, registered } = makeCtx()
+  apply(ctx, { dataDir: path.join(HOME, 'mind-data-inject2'), inject: true, blocks: { mood: true } })
+  const moodFile = path.join(HOME, 'dsh-mood.json')
+  fs.writeFileSync(moodFile, JSON.stringify({ current: 'calm', values: { calm: 60 } }))
+  const injectSection = registered.sections.find((s) => s.name === 'dsh-mind/inject')
+  const text = injectSection.text()
+  assert.ok(text.includes('【心情】'), 'blocks.mood=true 时心情行应注入')
 })
 
 // ── 回归：融合面板必须能挂上 mood 的管理路由 ──

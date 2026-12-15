@@ -432,3 +432,65 @@ test('render：缺字段时给 — 而不是 NaN/undefined', () => {
   assert.ok(!line.includes('NaN') && !line.includes('undefined'), line)
   assert.ok(line.includes('重要度—'), '没有重要度要显示 —')
 })
+
+// ── 检索词清洗：唤醒提示词里只有【…】系统段 + 用户发言 ──
+test('检索词：从唤醒提示词里剥出用户原话', async () => {
+  const { extractUserText, cleanUserText } = await import('../lib/query.js')
+  const wake = [
+    '【当前时间】2026/11/5 20:19:04（Asia/Shanghai）',
+    '【当前角色】小星（完整角色卡请调用 qq_get_prompt 查看）',
+    '【你的身份】你在 QQ 上的昵称是「小星」（QQ 10001）。',
+    '【会话令牌】fixture-only',
+    '【参与度参考】你最近 1 小时发言 0 次，群友发言 4 条。',
+    '【唤醒】private:10002',
+    '原因：private',
+  ].join('\n\n')
+  assert.equal(cleanUserText(wake), '', '纯系统简报应清洗为空（定时唤醒没有用户发言）')
+
+  const withUser = wake + '\n\n今天好累啊，想早点睡'
+  assert.equal(extractUserText({ content: [{ type: 'text', text: withUser }] }), '今天好累啊，想早点睡')
+})
+
+test('检索词：兼容四种事件结构 + 去掉 @ 前缀', async () => {
+  const { extractUserText } = await import('../lib/query.js')
+  assert.equal(extractUserText('在吗'), '在吗')
+  assert.equal(extractUserText({ text: '字符串字段' }), '字符串字段')
+  assert.equal(extractUserText({ content: 'content 是字符串' }), 'content 是字符串')
+  assert.equal(
+    extractUserText({ message: { content: [{ type: 'text', text: '@小星 帮我看看这个' }] } }),
+    '帮我看看这个',
+    '应去掉 @ 提及前缀')
+})
+
+// ── 检索词：从【本次消息快照】里只取对方说的话，跳过 isSelf ──
+test('检索词：快照里跳过自己发的消息', async () => {
+  const { extractUserText } = await import('../lib/query.js')
+  const wake = [
+    '【当前时间】2026/11/5 22:18:42（Asia/Shanghai）',
+    '【此刻状态】未读 0 条；最近一条来自 私聊：带上书卡；你上次发言 107 分钟前',
+    '【本次消息快照】',
+    JSON.stringify({
+      messages: [],
+      recent: [
+        { sender: '私聊', text: '下一站去图书馆' },
+        { sender: '我', text: '好，稍后见', isSelf: true },
+        { sender: '私聊', text: '带上书卡' },
+      ],
+    }),
+  ].join('\n\n')
+  assert.equal(extractUserText({ content: [{ type: 'text', text: wake }] }), '下一站去图书馆 带上书卡')
+})
+
+// ── 检索词：快照 JSON 坏掉时，退回「此刻状态」的最后一条 ──
+test('检索词：快照残缺时退回此刻状态', async () => {
+  const { cleanUserText } = await import('../lib/query.js')
+  const wake = '【此刻状态】未读 2 条；最近一条来自 私聊：明天几点开会；你上次发言 5 分钟前\n\n【本次消息快照】{坏掉的 JSON'
+  assert.equal(cleanUserText(wake), '明天几点开会')
+})
+
+// ── 检索词：DSH 运行时上下文整条跳过 ──
+test('检索词：DSH 运行时上下文不参与检索', async () => {
+  const { cleanUserText } = await import('../lib/query.js')
+  const ctx = 'Current runtime context. This snapshot supersedes earlier ones.\n\nCurrent DSH file policy: workspace-write.'
+  assert.equal(cleanUserText(ctx), '')
+})

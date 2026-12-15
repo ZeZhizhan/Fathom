@@ -6,41 +6,57 @@
 <meta name="color-scheme" content="dark">
 <title>Fathom · 深寻</title>
 <!-- 内联 favicon：不写这一行浏览器会去请求 /favicon.ico，插件路由没这条 → 每次开面板一个 404 -->
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='none' stroke='%2300e5ff' stroke-opacity='.55' stroke-width='1.2'/%3E%3Ccircle cx='16' cy='16' r='4' fill='%23eafcff'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='none' stroke='%2382dbff' stroke-opacity='.55' stroke-width='1.2'/%3E%3Ccircle cx='16' cy='16' r='4' fill='%23eafcff'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/dsh-mind-api/panel/src/tokens.css">
 <link rel="stylesheet" href="/dsh-mind-api/panel/src/layout.css">
 <link rel="stylesheet" href="/dsh-mind-api/panel/src/sleep.css">
 <link rel="stylesheet" href="/dsh-mind-api/panel/src/settings.css">
+<link rel="stylesheet" href="/dsh-mind-api/panel/src/shell.css">
+<link rel="stylesheet" href="/dsh-mind-api/panel/src/update.css">
 </head>
 <body>
+<div class="boot" id="boot" role="status"><strong>Fathom</strong><span id="bootTip">读取记忆</span><div class="boot-track"><i id="bootBar"></i></div></div>
 <div class="app-shell">
-
-  <!-- ══════════ TopNavigation ══════════ -->
-  <header class="topnav">
-    <div class="brand">
-      <div class="brand-mark" id="brandMark">·</div>
-      <div class="brand-text" title="点击修改名字">
-        <div class="brand-name" id="brandName">·</div>
-        <div class="brand-sub">Fathom · 深寻</div>
+  <aside class="rail" id="rail" aria-label="所有页面" inert>
+    <div class="rail-foot"><span id="brandMark">忆</span><button id="brandName" title="修改角色名">记忆宇宙</button>
+      <button class="icon-btn" id="railToggle" title="关闭菜单" aria-label="关闭菜单" data-icon="close"></button>
+    </div>
+    <nav class="rail-nav" id="nav" aria-label="所有功能"></nav>
+    <button class="release-link" data-page="update"><span data-icon="update"></span>版本升级<span data-icon="arrow"></span></button>
+  </aside>
+  <button id="railShade" aria-label="关闭菜单" tabindex="-1"></button>
+  <main class="workspace">
+    <header class="topbar">
+      <button class="wordmark" data-page="sky" aria-label="Fathom 深寻，返回星图">
+        <svg viewBox="0 0 40 40" width="37" height="37" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6">
+          <circle cx="20" cy="20" r="12.5" opacity=".74"/><ellipse cx="20" cy="20" rx="20" ry="7.2" transform="rotate(-36 20 20)"/>
+          <path d="M20 10Q21 19 29 20Q21 21 20 30Q19 21 11 20Q19 19 20 10" fill="currentColor" stroke="none"/><circle cx="31" cy="7" r="2" fill="currentColor"/>
+        </svg><strong>Fathom</strong><span>深寻</span>
+      </button>
+      <nav class="shortcuts" id="shortcuts" aria-label="常用功能"></nav>
+      <button class="more-menu" id="menuToggle" aria-label="全部功能" aria-expanded="false" aria-controls="rail"><span data-icon="menu"></span><span id="menuTitle">全部功能</span></button>
+      <div class="stats" id="topStats">
+        <span class="stat" title="当前有效记忆"><span data-icon="mem"></span><b id="statMem">—</b> 条记忆</span>
+        <span class="stat"><span data-icon="pulse"></span>疲惫 <b id="statFat">—</b></span>
+        <span class="stat"><i id="stateDot"></i><b id="statSleep">—</b></span>
       </div>
-    </div>
-
-    <div class="stats" id="topStats">
-      <div class="stat"><div class="stat-value" id="statMem">—</div><div class="stat-label">记忆</div></div>
-      <div class="stat"><div class="stat-value" id="statClu">—</div><div class="stat-label">主题</div></div>
-      <div class="stat"><div class="stat-value" id="statFat">—</div><div class="stat-label">疲惫</div></div>
-      <div class="stat"><div class="stat-value" id="statSleep">—</div><div class="stat-label">状态</div></div>
-    </div>
-
-    <nav class="nav" id="nav"></nav>
-  </header>
-
+      <button class="icon-btn" id="topRefresh" data-icon="refresh" title="刷新状态" aria-label="刷新状态"></button>
+      <div class="companion" id="companion" data-state="orb">
+        <button class="icon-btn" id="companionOrb" data-icon="spark" title="角色状态" aria-label="角色状态"></button>
+        <div class="companion-bubble" id="companionBubble"></div>
+      </div>
+    </header>
   <!-- ══════════ Viewport ══════════ -->
   <div class="viewport" id="viewport">
 
     <!-- ────────── 星图 ────────── -->
     <section class="view active" id="view-sky">
       <div class="sky-stage" id="skyStage">
+        <div class="atlas-title"><div class="eyebrow">MEMORY ATLAS</div><h1>记忆星图</h1><div id="atlasCount" aria-live="polite">正在读取关联</div></div>
+        <div class="sky-tools">
+          <div class="search-input"><span class="icon" data-icon="search"></span><input class="input" id="skySearch" type="search" placeholder="搜索记忆" aria-label="检索记忆" autocomplete="off"><kbd>/</kbd></div>
+          <button class="explore" id="skyPanelHead" aria-label="探索星图" aria-controls="skyPanel" aria-expanded="false"><span data-icon="settings"></span><span>探索</span></button>
+        </div>
         <div class="sky-labels" id="skyLabels"></div>
 
         <div class="sky-loading" id="skyLoading">
@@ -48,38 +64,42 @@
           <div class="txt">正在点亮记忆</div>
         </div>
 
+        <div class="sky-dock" id="skyDock" role="group" aria-label="星图控制">
+          <button class="dock-btn" id="dkRotate" title="自动旋转" aria-label="自动旋转" data-icon="orbit"></button>
+          <button class="dock-btn" id="dkLabels" title="显示标签" aria-label="显示标签" data-icon="tag"></button>
+          <button class="dock-btn" id="dkHalo" title="星光" aria-label="星光" data-icon="spark"></button>
+          <i></i><button class="dock-btn" id="dkZoomOut" title="缩小" aria-label="缩小" data-icon="minus"></button>
+          <button class="dock-btn" id="dkReset" title="重置视角" aria-label="重置视角" data-icon="center"></button>
+          <button class="dock-btn" id="dkZoomIn" title="放大" aria-label="放大" data-icon="plus"></button>
+          <i></i><button class="dock-btn" id="dkFocus" title="沉浸模式" aria-label="沉浸模式" aria-pressed="false" data-icon="expand"></button>
+        </div>
+        <div class="sky-hint" id="skyHint"><span data-icon="drag"></span><span>拖动旋转　滚轮缩放</span></div>
+        <button class="open-library" id="openLibrary">记忆库 <span data-icon="arrow"></span></button>
+        <div class="sky-tooltip" id="skyTooltip">
+          <div class="tt-title"></div>
+          <div class="tt-meta"></div>
+        </div>
+      </div>
+
         <!-- 右侧控制面板 -->
-        <aside class="sky-panel" id="skyPanel">
-          <div class="sky-panel-head" id="skyPanelHead">记忆控制</div>
-
-          <div class="panel-section primary">
-            <div class="panel-title">检索</div>
-            <div class="search-input">
-              <span class="icon">
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-                  <circle cx="7" cy="7" r="4.6" stroke="currentColor" stroke-width="1.5"/>
-                  <path d="M10.4 10.4L13.5 13.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-                </svg>
-              </span>
-              <input class="input" id="skySearch" placeholder="搜索记忆…" autocomplete="off">
-            </div>
+        <aside class="sky-panel" id="skyPanel" inert>
+          <div class="sky-panel-head">探索星图<button class="icon-btn" id="panelClose" data-icon="close" aria-label="关闭探索"></button></div>
+          <div class="panel-scroll" id="panelScroll">
+          <div class="panel-section">
+            <div class="panel-title">主题分布 <span id="statClu">—</span></div>
+            <div id="skyClusterFilter" ></div>
           </div>
 
           <div class="panel-section">
-            <div class="panel-title">主题筛选</div>
-            <div id="skyClusterFilter" style="display:flex;flex-wrap:wrap;gap:4px"></div>
-          </div>
-
-          <div class="panel-section">
-            <div class="panel-title">最近新增</div>
+            <div class="panel-title">最近写入 <button id="allMemories">查看全部 ↗</button></div>
             <div class="recent-list" id="skyRecent"></div>
           </div>
 
           <div class="panel-section">
-            <div class="panel-title">显示</div>
+            <div class="panel-title">星图显示</div>
             <div class="toggle-list">
               <label class="toggle">
-                <span class="toggle-label">记忆标签</span>
+                <span class="toggle-label">主题与记忆标签</span>
                 <input type="checkbox" id="tgLabels" checked>
                 <span class="toggle-track"></span>
               </label>
@@ -95,55 +115,10 @@
               </label>
             </div>
           </div>
-        </aside>
-
-        <!-- 左下悬浮控制条 -->
-        <div class="sky-dock" id="skyDock">
-          <div class="dock-legend" id="dockLegend"></div>
-          <button class="dock-btn" id="dkReset" title="重置视角">
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-              <path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-              <path d="M2.5 2.5v3h3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-            </svg>
-          </button>
-          <button class="dock-btn active" id="dkLabels" title="显示标签">
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-              <path d="M2 4h12M2 8h8M2 12h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-            </svg>
-          </button>
-          <button class="dock-btn active" id="dkHalo" title="光晕">
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-              <circle cx="8" cy="8" r="2.6" stroke="currentColor" stroke-width="1.4"/>
-              <circle cx="8" cy="8" r="5.6" stroke="currentColor" stroke-width="1.1" opacity="0.45"/>
-            </svg>
-          </button>
-          <button class="dock-btn active" id="dkRotate" title="自动旋转">
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-              <ellipse cx="8" cy="8" rx="6" ry="2.6" stroke="currentColor" stroke-width="1.3"/>
-              <circle cx="8" cy="8" r="1.5" fill="currentColor"/>
-            </svg>
-          </button>
-          <button class="dock-btn" id="dkZoomIn" title="放大">
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-              <path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-            </svg>
-          </button>
-          <button class="dock-btn" id="dkZoomOut" title="缩小">
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-              <path d="M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-            </svg>
-          </button>
-        </div>
-
-        <div class="sky-hint" id="skyHint">放大、点亮或拖拽星体，探索你的记忆</div>
-        <div class="sky-tooltip" id="skyTooltip">
-          <div class="tt-title"></div>
-          <div class="tt-meta"></div>
-        </div>
-      </div>
+        </div></aside>
 
       <!-- DetailDrawer -->
-      <aside class="drawer" id="skyDrawer">
+      <aside class="drawer" id="skyDrawer" inert>
         <div class="drawer-header">
           <h3 id="drawerTitle">—</h3>
           <button class="close-btn" id="drawerClose" aria-label="关闭">
@@ -160,16 +135,22 @@
     <!-- ────────── 心情 ────────── -->
     <section class="view" id="view-mood">
       <div class="page">
-        <div class="page-heading"><h2>心情</h2><span class="caption">当前情绪状态与分布</span></div>
-        <div class="grid grid-2">
-          <div class="card" style="grid-column:1/-1">
-            <div class="section-header"><span class="section-bar"></span><h3>此刻</h3></div>
+        <div class="page-heading"><h2>情绪状态</h2><span class="caption">当前情绪状态与分布</span></div>
+        <div class="grid">
+          <div class="card card-hero" id="moodHeroCard">
+            <div class="section-header"><span class="section-bar bar-violet"></span><h3>此刻状态</h3>
+              <div class="spacer"></div><span class="caption" id="moodHeroTime"></span></div>
             <div id="moodHero"></div>
           </div>
-          <div class="card"><div class="section-header"><span class="section-bar"></span><h3>基础情绪</h3></div><div id="moodBasic"></div></div>
-          <div class="card"><div class="section-header"><span class="section-bar"></span><h3>复合情绪</h3></div><div id="moodComplex"></div></div>
-          <div class="card"><div class="section-header"><span class="section-bar"></span><h3>当代说法</h3></div><div id="moodModern"></div></div>
-          <div class="card"><div class="section-header"><span class="section-bar"></span><h3>统计</h3></div><div id="moodStats"></div></div>
+          <div class="card card-side">
+            <div class="section-header"><span class="section-bar bar-violet"></span><h3>统计</h3></div>
+            <div id="moodStats"></div>
+          </div>
+        </div>
+        <div class="grid grid-3">
+          <div class="card"><div class="section-header"><span class="section-bar bar-violet"></span><h3>基础情绪</h3><div class="spacer"></div><span class="caption">11 维</span></div><div id="moodBasic"></div></div>
+          <div class="card"><div class="section-header"><span class="section-bar bar-violet"></span><h3>复合情绪</h3><div class="spacer"></div><span class="caption">19 维</span></div><div id="moodComplex"></div></div>
+          <div class="card"><div class="section-header"><span class="section-bar bar-violet"></span><h3>当代说法</h3><div class="spacer"></div><span class="caption">4 维</span></div><div id="moodModern"></div></div>
         </div>
       </div>
     </section>
@@ -226,7 +207,7 @@
     <section class="view" id="view-taste">
       <div class="page">
         <div class="page-heading">
-          <h2>品味</h2><span class="caption">AI 自身偏好与相关记忆</span>
+          <h2>品味偏好</h2><span class="caption">AI 自身偏好与相关记忆</span>
           <div class="spacer"></div>
           <span class="inline-toggle">
             <label class="toggle" title="开启后，把品味偏好摘要注入提示词">
@@ -263,47 +244,52 @@
     <section class="view" id="view-mem">
       <div class="page">
         <div class="page-heading">
-          <h2>记忆治理</h2><span class="caption">浏览、编辑、降权、彻底删除</span>
+          <h2>记忆库</h2><span class="caption">查看和修订有效记忆</span>
           <div class="spacer"></div>
           <span class="inline-toggle">
             <label class="toggle" title="开启后，把偏好类记忆的摘要注入提示词">
               <input type="checkbox" id="injectProfile">
               <span class="toggle-track"></span>
             </label>
-            <span class="caption">注入记忆</span>
+            <span class="caption">注入偏好</span>
           </span>
         </div>
-        <div class="card" style="margin-bottom:16px">
-          <div class="section-header"><span class="section-bar"></span><h3>全部记忆</h3><div class="spacer"></div><span class="chip" id="memCount">—</span></div>
-          <div class="filter-bar" style="margin-bottom:12px">
-            <input class="input grow" id="memSearch" placeholder="按关键词过滤…">
-            <select class="select" id="memKind" style="width:126px"></select>
-            <select class="select" id="memSort" style="width:124px">
-              <option value="time">新 → 旧</option>
-              <option value="time-asc">旧 → 新</option>
-              <option value="importance">按重要度</option>
-              <option value="access">按访问量</option>
-            </select>
-          </div>
-          <div id="memList"></div>
-        </div>
-        <div class="grid grid-2">
+        <div class="grid">
           <div class="card">
-            <div class="section-header"><span class="section-bar"></span><h3>检索</h3></div>
-            <div class="search-input">
-              <span class="icon"><svg width="13" height="13" viewBox="0 0 16 16" fill="none"><circle cx="7" cy="7" r="4.6" stroke="currentColor" stroke-width="1.5"/><path d="M10.4 10.4L13.5 13.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span>
-              <input class="input" id="memQuery" placeholder="关键词检索…">
+            <div class="section-header"><span class="section-bar bar-violet"></span><h3>全部记忆</h3>
+              <div class="spacer"></div><span class="caption" id="memCount">—</span></div>
+            <div class="filter-bar" style="margin-bottom:14px">
+              <input class="input grow" id="memSearch" type="search" aria-label="筛选正文" placeholder="筛选完整正文…">
+              <select class="select" aria-label="记忆类型" id="memKind" style="width:120px"></select>
+              <select class="select" aria-label="排序方式" id="memSort" style="width:120px">
+                <option value="time">新 → 旧</option>
+                <option value="time-asc">旧 → 新</option>
+                <option value="importance">按重要度</option>
+                <option value="access">按访问量</option>
+              </select>
             </div>
-            <div id="memHits" style="margin-top:12px"></div>
+            <div id="memList" aria-live="polite"></div><div id="memPages" class="pagination"></div>
           </div>
-          <div class="card">
-            <div class="section-header"><span class="section-bar"></span><h3>最近记忆</h3></div>
-            <div id="memRecent"></div>
+
+          <div class="mem-side">
+            <div class="card">
+              <div class="section-header"><span class="section-bar bar-violet"></span><h3>召回测试</h3></div>
+              <div class="search-input">
+                <span class="icon"><svg width="13" height="13" viewBox="0 0 16 16" fill="none"><circle cx="7" cy="7" r="4.6" stroke="currentColor" stroke-width="1.5"/><path d="M10.4 10.4L13.5 13.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span>
+                <input class="input" id="memQuery" aria-label="召回测试" placeholder="输入自然语言问题"><button class="btn btn-primary" id="runQuery">检索</button>
+              </div>
+              <div id="memHits" style="margin-top:12px"></div>
+            </div>
+            <div class="card">
+              <div class="section-header"><span class="section-bar bar-violet"></span><h3>索引状态</h3></div><div id="indexHealth"></div></div><div class="card"><div class="section-header"><h3>最近写入</h3></div>
+              <div id="memRecent"></div>
+            </div>
           </div>
-          <div class="card grid-full">
-            <div class="section-header"><span class="section-bar"></span><h3>治理审计</h3></div>
-            <div id="memAudit"></div>
-          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-header"><span class="section-bar bar-violet"></span><h3>操作记录</h3></div>
+          <div id="memAudit"></div>
         </div>
       </div>
     </section>
@@ -312,35 +298,50 @@
     <section class="view" id="view-voice">
       <div class="page">
         <div class="page-heading">
-          <h2>语音</h2><span class="caption">用她自己的声音说话</span>
+          <h2>语音</h2><span class="caption">语音合成与发送测试</span>
           <div class="spacer"></div>
           <span class="chip" id="voiceStateChip">—</span>
         </div>
 
-        <!-- 连接状态 -->
-        <div class="card" style="margin-bottom:16px">
-          <div class="section-header"><span class="section-bar"></span><h3>连接</h3><div class="spacer"></div>
-            <button class="btn btn-ghost btn-sm" id="voiceRefresh">检测</button></div>
-          <div id="voiceHealth"></div>
+        <div class="grid">
+          <!-- 连接状态：这页要回答「现在能不能说话」 -->
+          <div class="card">
+            <div class="section-header"><span class="section-bar"></span><h3>连接状态</h3>
+              <div class="spacer"></div>
+              <button class="btn btn-primary btn-sm" id="voiceRefresh">测试连接</button>
+            </div>
+            <div id="voiceHealth"></div>
+          </div>
+
+          <!-- 辅助信息：余额 -->
+          <div class="card">
+            <div class="section-header"><span class="section-bar"></span><h3>账户余额</h3>
+              <div class="spacer"></div>
+              <button class="btn btn-ghost btn-sm" id="voiceBalance">查询</button>
+            </div>
+            <div id="voiceBalanceBox"></div>
+          </div>
         </div>
 
         <!-- 配置 -->
-        <div class="card" style="margin-bottom:16px">
-          <div class="section-header"><span class="section-bar"></span><h3>配置</h3></div>
+        <div class="card">
+          <div class="section-header"><span class="section-bar"></span><h3>语音配置</h3>
+            <div class="spacer"></div>
+            <span class="caption">改完点底部保存</span>
+          </div>
           <div id="voiceConfig"></div>
         </div>
 
         <!-- 测试 -->
         <div class="card">
-          <div class="section-header"><span class="section-bar"></span><h3>测试</h3><div class="spacer"></div>
-            <span class="caption">合成会消耗 credits</span></div>
+          <div class="section-header"><span class="section-bar"></span><h3>试一句</h3>
+            <div class="spacer"></div><span class="caption">合成会消耗额度</span></div>
           <div class="filter-bar" style="margin-bottom:12px">
             <input class="input grow" id="voiceTestText" placeholder="测试文本，如：哦 醒了" value="哦 醒了">
           </div>
           <div class="filter-bar">
             <button class="btn btn-ghost" id="voiceTestSynth">只合成（不发）</button>
-            <button class="btn btn-primary" id="voiceTestSend">合成并发到 QQ</button>
-            <button class="btn btn-ghost" id="voiceBalance">查余额</button>
+            <button class="btn btn-ghost" id="voiceTestSend">合成并发到 QQ</button>
           </div>
           <div id="voiceTestResult" style="margin-top:12px"></div>
         </div>
@@ -350,7 +351,7 @@
     <!-- ────────── 睡眠 ────────── -->
     <section class="view" id="view-sleep">
       <div class="page">
-        <div class="page-heading"><h2>睡眠</h2><span class="caption">疲惫值、作息区间与自主判断</span></div>
+        <div class="page-heading"><h2>睡眠管理</h2><span class="caption">疲惫值、作息区间与自主判断</span></div>
 
         <div class="grid grid-3" style="margin-bottom:16px">
           <!-- ① 当前状态 -->
@@ -418,7 +419,7 @@
               </label>
             </div>
             <div id="sleepSchedule"></div>
-            <div id="schedConflict" style="font-size:10.5px;color:var(--danger);line-height:1.6;margin-top:6px"></div>
+            <div id="schedConflict" style="font-size:12px;color:var(--danger);line-height:1.6;margin-top:6px"></div>
           </div>
         </div>
 
@@ -470,13 +471,20 @@
     <!-- ────────── 消费 ────────── -->
     <section class="view" id="view-token">
       <div class="page">
-        <div class="page-heading"><h2>消费</h2><span class="caption">令牌用量与最近调用</span></div>
-        <div class="card" style="margin-bottom:16px">
-          <div class="section-header"><span class="section-bar"></span><h3>汇总</h3></div>
-          <div id="tokenSummary"></div>
+        <div class="page-heading"><h2>用量与费用</h2><span class="caption">令牌用量与最近调用</span></div>
+        <div class="grid">
+          <div class="card">
+            <div class="section-header"><span class="section-bar"></span><h3>累计消费</h3></div>
+            <div id="tokenSummary"></div>
+          </div>
+          <div class="card">
+            <div class="section-header"><span class="section-bar"></span><h3>计价明细</h3></div>
+            <div id="tokenMeta"></div>
+          </div>
         </div>
         <div class="card">
-          <div class="section-header"><span class="section-bar"></span><h3>最近</h3></div>
+          <div class="section-header"><span class="section-bar"></span><h3>最近调用</h3>
+            <div class="spacer"></div><span class="caption">按时间倒序</span></div>
           <div id="tokenRecent"></div>
         </div>
       </div>
@@ -486,7 +494,7 @@
     <section class="view" id="view-settings">
       <div class="page">
         <div class="page-heading">
-          <h2>设置</h2>
+          <h2>插件设置</h2>
           <span class="caption" id="settingsFile">—</span>
           <div style="flex:1"></div>
           <span class="chip" id="settingsLoaded">—</span>
@@ -507,15 +515,61 @@
           <code>DSH_MIND_ROLE_NAME</code> 角色名 ·
           <code>DSH_MIND_INJECT</code> 注入开关 ·
           <code>EXTERNAL_CONSOLE_CONFIG</code> / <code>PORT</code> / <code>TOKEN</code> 外部服务<br>
-          改完此页的部分参数（如睡眠阈值、记忆去重）立即生效；<code>tickSeconds</code> 等需要重启插件。
+          部分设置保存后立即生效；<code>tickSeconds</code> 等需要重启插件。
         </div>
+      </div>
+    </section>
+
+    <section class="view" id="view-update" aria-labelledby="updateHeading">
+      <div class="page update-page">
+        <div class="page-heading"><h2 id="updateHeading">版本升级</h2><div class="spacer"></div><a class="update-source" href="https://github.com/ZeZhizhan/Fathom" target="_blank" rel="noopener noreferrer">ZeZhizhan / Fathom <span data-icon="external"></span></a></div>
+        <section class="card release-overview">
+          <svg class="release-orbit" viewBox="0 0 400 285" aria-hidden="true" fill="none">
+            <defs>
+              <radialGradient id="upPlanet" cx=".35" cy=".18" r=".82"><stop stop-color="#a3f3ff"/><stop offset=".27" stop-color="#57a9ee"/><stop offset=".68" stop-color="#3557bc"/><stop offset="1" stop-color="#122352"/></radialGradient>
+              <radialGradient id="upSky"><stop stop-color="#658aff" stop-opacity=".65"/><stop offset="1" stop-color="#4476ec" stop-opacity="0"/></radialGradient>
+            </defs>
+            <circle cx="200" cy="142" r="141" fill="url(#upSky)"/>
+            <g transform="rotate(-26 200 142)" stroke="#8fccff">
+              <ellipse cx="200" cy="142" rx="194" ry="71" stroke-opacity=".24" stroke-dasharray="3 6"/>
+              <ellipse cx="200" cy="142" rx="157" ry="51" stroke-opacity=".38"/>
+              <circle cx="200" cy="142" r="79" fill="url(#upPlanet)" stroke-opacity=".7"/>
+              <path d="M43 142a157 51 0 0 0 314 0" stroke-width="2"/>
+              <path d="M69 147a132 40 0 0 0 262 0" stroke-opacity=".6"/>
+              <circle cx="350" cy="127" r="5" fill="#ddf8ff"/><circle cx="32" cy="178" r="3" fill="#9eecff"/>
+            </g>
+            <path d="M200 151v-49m-20 20 20-20 20 20M169 148v14h62v-14" stroke="#fff" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/>
+            <path d="M87 54q0 11 11 11-11 0-11 11 0-11-11-11 11 0 11-11M309 199q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9" fill="#ccefff"/>
+          </svg>
+          <div class="release-summary">
+            <div class="release-eyebrow">FATHOM　/　稳定版</div>
+            <h3 id="updateVersion">读取版本中</h3>
+            <p id="updateMessage" role="status" aria-live="polite">正在读取本机版本。</p>
+            <div class="release-actions">
+              <button class="btn btn-primary" id="updateCheck" disabled><span data-icon="refresh"></span><span>检查更新</span></button>
+              <button class="btn btn-primary" id="updateInstall" hidden>安装更新</button>
+              <a id="updateNotes" href="https://github.com/ZeZhizhan/Fathom/blob/main/CHANGELOG.md" rel="noopener noreferrer" target="_blank">更新日志 ↗</a>
+            </div>
+          </div>
+        </section>
+        <section class="card release-facts">
+          <div><span>运行版本</span><strong id="updateRunning">—</strong></div>
+          <div><span>远程版本</span><strong id="updateLatest">尚未检查</strong></div>
+          <div><span>上次检查</span><strong id="updateTime">—</strong></div>
+        </section>
+        <section class="card release-detail">
+          <h3>升级前须知</h3>
+          <div><span data-icon="shield"></span><p><b>保留配置和记忆</b>安装前校验程序文件并备份将被替换的文件。发现本地修改时停止升级。</p></div>
+          <div><span data-icon="refresh"></span><p><b>重启后生效</b>请先保存面板中的修改。安装成功后，手动重启 DSH Web 并刷新页面。</p></div>
+          <p id="updateBackup" hidden></p>
+        </section>
       </div>
     </section>
 
     <!-- ────────── 系统 ────────── -->
     <section class="view" id="view-sys">
       <div class="page">
-        <div class="page-heading"><h2>系统</h2><span class="caption">服务连接状态</span></div>
+        <div class="page-heading"><h2>系统状态</h2><span class="caption">服务连接状态</span><div class="spacer"></div><button class="btn btn-ghost" data-page="update"><span data-icon="update"></span>版本升级</button></div>
         <div class="grid grid-2">
           <div class="card">
             <div class="section-header"><span class="section-bar"></span><h3>连接</h3><div class="spacer"></div>
@@ -539,14 +593,15 @@
     </section>
 
   </div>
+  </main>
 </div>
 
 <!-- 记忆编辑弹窗 -->
 <div class="modal-mask" id="memModal">
-  <div class="modal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
     <div class="modal-header">
       <h3 id="modalTitle">记忆</h3>
-      <button class="close-btn" id="modalClose">
+      <button class="close-btn" id="modalClose" aria-label="关闭">
         <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
           <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
         </svg>
@@ -554,8 +609,8 @@
     </div>
     <div class="modal-body">
       <div id="modalMeta" style="display:flex;gap:6px;flex-wrap:wrap"></div>
-      <textarea class="textarea" id="modalText" rows="5"></textarea>
-      <div id="modalHint" style="font-size:10.5px;color:var(--text-tertiary);line-height:1.7"></div>
+      <textarea class="textarea" id="modalText" aria-label="记忆正文" maxlength="400" rows="5"></textarea>
+      <div id="modalHint" style="font-size:12px;color:var(--text-tertiary);line-height:1.7"></div>
     </div>
     <div class="modal-footer">
       <button class="btn btn-danger btn-sm" id="modalDelete" style="margin-right:auto">彻底删除</button>
@@ -566,7 +621,7 @@
   </div>
 </div>
 
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script type="module" src="/dsh-mind-api/panel/src/app.js"></script>
 </body>
