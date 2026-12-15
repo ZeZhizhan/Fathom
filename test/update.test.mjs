@@ -66,7 +66,8 @@ test('升级：修改、文件缺失和错误摘要均在写入前拦截',t=>{
 test('升级：旧版无清单时按官方标签基线检查并保留未修改程序',t=>{
   const {root,payload,original}=fixture(t)
   rmSync(join(root,'release-manifest.json'))
-  const baseline=new Map([...original].filter(([name])=>name!=='release-manifest.json'))
+  rmSync(join(root,'lib/update.js'))
+  const baseline=new Map([...original].filter(([name])=>name!=='release-manifest.json'&&name!=='lib/update.js'))
   const result=installFiles(root,'1.1.0',target,payload,undefined,baseline)
   assert.equal(result.changed,8)
   assert.equal(readFileSync(join(root,'settings.json'),'utf8'),'mine')
@@ -75,7 +76,8 @@ test('升级：旧版无清单时按官方标签基线检查并保留未修改�
 test('升级：旧版无清单且程序有本地修改时不覆盖',t=>{
   const {root,payload,original}=fixture(t)
   rmSync(join(root,'release-manifest.json'))
-  const baseline=new Map([...original].filter(([name])=>name!=='release-manifest.json'))
+  rmSync(join(root,'lib/update.js'))
+  const baseline=new Map([...original].filter(([name])=>name!=='release-manifest.json'&&name!=='lib/update.js'))
   writeFileSync(join(root,'lib/memory.js'),'local edit')
   assert.throws(()=>installFiles(root,'1.1.0',target,payload,undefined,baseline),/本地修改/)
   assert.equal(readFileSync(join(root,'lib/memory.js'),'utf8'),'local edit')
